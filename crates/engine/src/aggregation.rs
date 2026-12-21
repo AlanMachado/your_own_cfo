@@ -13,8 +13,12 @@ use crate::error::CalcError;
 use crate::rules::Annex;
 use crate::values::{Fraction, Money};
 
-/// CRT ("Código de Regime Tributário") 3 = standard regime. Only these suppliers give credit (RN-05).
+/// CRT ("Código de Regime Tributário") values that matter for credit (RN-05).
+pub const CRT_SIMPLES: i16 = 1;
+pub const CRT_SIMPLES_ABOVE_SUBLIMIT: i16 = 2;
 pub const CRT_STANDARD_REGIME: i16 = 3;
+/// `tpRegimeIBSCBS` of a Simples company that pays IBS and CBS under the standard regime.
+pub const REGIME_HYBRID: i16 = 1;
 
 /// Who bought, as the invoice shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,19 +32,97 @@ pub enum Buyer {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sale {
-    /// Invoice total, what the customer pays.
-    pub total: Money,
+    /// Gross revenue of the invoice.
+    pub amount: Money,
     pub buyer: Buyer,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Purchase {
-    /// Invoice total, including the CBS and IBS shown on it.
+    /// Invoice total, without the CBS and IBS charged on top.
     pub total: Money,
+    /// CBS and IBS shown under the standard regime.
     pub cbs: Money,
     pub ibs: Money,
-    /// Supplier's CRT; `None` when the invoice does not carry one (e.g. NFS-e).
-    pub issuer_crt: Option<i16>,
+    /// CBS and IBS the supplier pays inside the DAS; already part of `total`.
+    pub simples_cbs: Money,
+    pub simples_ibs: Money,
+    /// Supplier's CRT; `None` when unknown (e.g. NFS-e, or an entry issued by the company).
+    pub supplier_crt: Option<i16>,
+    /// Supplier's `tpRegimeIBSCBS`.
+    pub supplier_ibs_cbs_regime: Option<i16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Credit {
+    /// Charged on top of the invoice total.
+    OnTop(Money),
+    /// Limited to what a Simples supplier owes; embedded in the invoice total.
+    WithinTotal(Money),
+    None,
+}
+
+impl Purchase {
+    /// Credit of a purchase (RN-05): what the supplier's own regime allows.
+    fn credit(&self) -> Credit {
+        let hybrid = self.supplier_ibs_cbs_regime == Some(REGIME_HYBRID);
+        match self.supplier_crt {
+            Some(CRT_STANDARD_REGIME) => self.shown_credit(),
+            Some(CRT_SIMPLES | CRT_SIMPLES_ABOVE_SUBLIMIT) if hybrid => self.shown_credit(),
+            Some(CRT_SIMPLES | CRT_SIMPLES_ABOVE_SUBLIMIT) => self.simples_credit(),
+            _ => Credit::None,
+        }
+    }
+
+    /// Credit to reverse when a purchase is returned. The company itself may issue the
+    /// return, so the issuer's CRT says nothing about the supplier; the tax groups do,
+    /// because they mirror the original invoice.
+    fn returned_credit(&self) -> Credit {
+        match self.simples_credit() {
+            Credit::None => self.shown_credit(),
+            credit => credit,
+        }
+    }
+
+    fn shown_credit(&self) -> Credit {
+        let shown = self.cbs + self.ibs;
+        if shown.is_zero() {
+            Credit::None
+        } else {
+            Credit::OnTop(shown)
+        }
+    }
+
+    fn simples_credit(&self) -> Credit {
+        let owed = self.simples_cbs + self.simples_ibs;
+        if owed.is_zero() {
+            Credit::None
+        } else {
+            Credit::WithinTotal(owed)
+        }
+    }
+
+    fn ensure_valid(&self) -> Result<(), CalcError> {
+        self.total.ensure_non_negative("purchase.total")?;
+        (self.cbs + self.ibs).ensure_non_negative("purchase.cbs_ibs")?;
+        let owed = self.simples_cbs + self.simples_ibs;
+        owed.ensure_non_negative("purchase.simples_cbs_ibs")?;
+        (self.total - owed).ensure_non_negative("purchase.total_minus_simples_cbs_ibs")?;
+        Ok(())
+    }
+}
+
+/// The period's invoices, split by what they mean for the company.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeriodInvoices {
+    pub sales: Vec<Sale>,
+    /// Sales returned by customers in the period, whenever the sale was made.
+    pub sale_returns: Vec<Sale>,
+    pub purchases: Vec<Purchase>,
+    /// Purchases the company returned to suppliers.
+    pub purchase_returns: Vec<Purchase>,
+    /// Adjustment, credit and debit notes: left out and reported, for the accountant to review.
+    pub needs_review_count: u32,
 }
 
 /// How each part of the comparison input came out of the invoices, for the screen and
@@ -53,8 +135,20 @@ pub struct AggregationSummary {
     pub sales_to_simples_count: u32,
     /// CNPJ sales counted as standard regime only because nobody classified the customer.
     pub assumed_standard_count: u32,
+    pub sale_returns_count: u32,
+    /// Returns above the period's sales to the same kind of buyer, not deducted here.
+    pub undeducted_sale_returns: Money,
+    /// Purchases with full credit: standard-regime and hybrid suppliers.
     pub purchases_with_credit_count: u32,
+    /// Purchases with credit limited to what the Simples supplier owes in the DAS.
+    pub purchases_with_simples_credit_count: u32,
     pub purchases_without_credit_count: u32,
+    /// Standard-regime suppliers whose invoice shows no CBS or IBS. Counted without credit.
+    pub standard_suppliers_without_tax_count: u32,
+    /// CRT 3 suppliers with a pending Simples option: their credit may change.
+    pub pending_option_suppliers_count: u32,
+    pub purchase_returns_count: u32,
+    pub needs_review_count: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,44 +157,79 @@ pub struct Aggregation {
     pub summary: AggregationSummary,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct PurchaseTotals {
+    with_credit: Money,
+    credits: Money,
+    without_credit: Money,
+}
+
+impl PurchaseTotals {
+    fn add(&mut self, total: Money, credit: Credit) {
+        match credit {
+            Credit::OnTop(value) => {
+                self.with_credit = self.with_credit + total;
+                self.credits = self.credits + value;
+            }
+            Credit::WithinTotal(value) => {
+                self.with_credit = self.with_credit + (total - value);
+                self.credits = self.credits + value;
+            }
+            Credit::None => self.without_credit = self.without_credit + total,
+        }
+    }
+}
+
+/// `value − deduction`, never below zero, and the part that could not be deducted.
+fn deduct(value: Money, deduction: Money) -> (Money, Money) {
+    if deduction > value {
+        (Money::ZERO, deduction - value)
+    } else {
+        (value - deduction, Money::ZERO)
+    }
+}
+
 /// Builds the comparison input from the period's invoices.
 ///
 /// - Sales (RN-04): an individual buyer is a final consumer; a CNPJ in `simples_customers`
 ///   pays IBS and CBS in the DAS, so it takes no credit; any other CNPJ is standard regime.
-/// - Purchases (RN-05): from a CRT 3 supplier, the CBS and IBS shown are credit and the rest
-///   is the purchase amount; from anyone else the whole total is a purchase without credit.
+///   Returns reduce the sales of the period in which they happen.
+/// - Purchases (RN-05): standard-regime and hybrid suppliers give the CBS and IBS shown;
+///   other Simples suppliers give only what they owe in the DAS; the rest gives nothing.
 /// - Confidence (RN-10): a sale counts as classified when its regime comes from the invoice
 ///   itself (an individual) or from the accountant (a classified CNPJ).
 pub fn aggregate(
     annex: Annex,
     rbt12: Money,
-    sales: &[Sale],
-    purchases: &[Purchase],
+    invoices: &PeriodInvoices,
     simples_customers: &HashSet<String>,
     classified_customers: &HashSet<String>,
 ) -> Result<Aggregation, CalcError> {
-    let mut summary = AggregationSummary::default();
-    let mut to_individuals = Money::default();
-    let mut to_standard = Money::default();
-    let mut to_simples = Money::default();
+    let mut summary = AggregationSummary {
+        needs_review_count: invoices.needs_review_count,
+        ..AggregationSummary::default()
+    };
+    let mut to_individuals = Money::ZERO;
+    let mut to_standard = Money::ZERO;
+    let mut to_simples = Money::ZERO;
     let mut classified: u32 = 0;
 
-    for sale in sales {
-        sale.total.ensure_non_negative("sale.total")?;
+    for sale in &invoices.sales {
+        sale.amount.ensure_non_negative("sale.amount")?;
         summary.sales_count += 1;
         match &sale.buyer {
             Buyer::Individual => {
-                to_individuals = to_individuals + sale.total;
+                to_individuals = to_individuals + sale.amount;
                 summary.sales_to_individuals_count += 1;
                 classified += 1;
             }
             Buyer::Company { cnpj } if simples_customers.contains(cnpj) => {
-                to_simples = to_simples + sale.total;
+                to_simples = to_simples + sale.amount;
                 summary.sales_to_simples_count += 1;
                 classified += 1;
             }
             Buyer::Company { cnpj } => {
-                to_standard = to_standard + sale.total;
+                to_standard = to_standard + sale.amount;
                 summary.sales_to_standard_regime_count += 1;
                 if classified_customers.contains(cnpj) {
                     classified += 1;
@@ -111,23 +240,50 @@ pub fn aggregate(
         }
     }
 
-    let mut with_credit = Money::default();
-    let mut credits = Money::default();
-    let mut without_credit = Money::default();
-    for purchase in purchases {
-        purchase.total.ensure_non_negative("purchase.total")?;
-        if purchase.issuer_crt == Some(CRT_STANDARD_REGIME) {
-            let shown = purchase.cbs + purchase.ibs;
-            shown.ensure_non_negative("purchase.cbs_ibs")?;
-            (purchase.total - shown).ensure_non_negative("purchase.total_minus_cbs_ibs")?;
-            with_credit = with_credit + (purchase.total - shown);
-            credits = credits + shown;
-            summary.purchases_with_credit_count += 1;
-        } else {
-            without_credit = without_credit + purchase.total;
-            summary.purchases_without_credit_count += 1;
+    // All sales are summed first, so the order of the invoices does not matter.
+    for sale_return in &invoices.sale_returns {
+        sale_return
+            .amount
+            .ensure_non_negative("sale_return.amount")?;
+        summary.sale_returns_count += 1;
+        let sales = match &sale_return.buyer {
+            Buyer::Individual => &mut to_individuals,
+            Buyer::Company { cnpj } if simples_customers.contains(cnpj) => &mut to_simples,
+            Buyer::Company { .. } => &mut to_standard,
+        };
+        let (rest, undeducted) = deduct(*sales, sale_return.amount);
+        *sales = rest;
+        summary.undeducted_sale_returns = summary.undeducted_sale_returns + undeducted;
+    }
+
+    let mut bought = PurchaseTotals::default();
+    for purchase in &invoices.purchases {
+        purchase.ensure_valid()?;
+        let credit = purchase.credit();
+        bought.add(purchase.total, credit);
+        match credit {
+            Credit::OnTop(_) => summary.purchases_with_credit_count += 1,
+            Credit::WithinTotal(_) => summary.purchases_with_simples_credit_count += 1,
+            Credit::None => summary.purchases_without_credit_count += 1,
+        }
+        if purchase.supplier_crt == Some(CRT_STANDARD_REGIME) {
+            if credit == Credit::None {
+                summary.standard_suppliers_without_tax_count += 1;
+            }
+            if purchase.supplier_ibs_cbs_regime.is_some() {
+                summary.pending_option_suppliers_count += 1;
+            }
         }
     }
+    let mut returned = PurchaseTotals::default();
+    for purchase_return in &invoices.purchase_returns {
+        purchase_return.ensure_valid()?;
+        returned.add(purchase_return.total, purchase_return.returned_credit());
+        summary.purchase_returns_count += 1;
+    }
+    let (with_credit, _) = deduct(bought.with_credit, returned.with_credit);
+    let (credits, _) = deduct(bought.credits, returned.credits);
+    let (without_credit, _) = deduct(bought.without_credit, returned.without_credit);
 
     let classified_fraction = if summary.sales_count == 0 {
         Fraction::new(Decimal::ZERO)?
@@ -168,26 +324,41 @@ mod tests {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    fn sale(total: Decimal, buyer: Buyer) -> Sale {
+    fn sale(amount: Decimal, buyer: Buyer) -> Sale {
         Sale {
-            total: brl(total),
+            amount: brl(amount),
             buyer,
         }
     }
 
+    fn purchase(total: Decimal, crt: Option<i16>) -> Purchase {
+        Purchase {
+            total: brl(total),
+            supplier_crt: crt,
+            ..Purchase::default()
+        }
+    }
+
+    fn run(invoices: &PeriodInvoices) -> Aggregation {
+        aggregate(Annex::I, Money::ZERO, invoices, &set(&[]), &set(&[])).expect("aggregates")
+    }
+
     #[test]
     fn splits_sales_by_buyer() {
-        let sales = [
-            sale(dec!(100), Buyer::Individual),
-            sale(dec!(200), company("11111111000191")),
-            sale(dec!(300), company("22222222000191")),
-            sale(dec!(400), company("33333333000191")),
-        ];
+        let invoices = PeriodInvoices {
+            sales: vec![
+                sale(dec!(100), Buyer::Individual),
+                sale(dec!(200), company("11111111000191")),
+                sale(dec!(300), company("22222222000191")),
+                sale(dec!(400), company("33333333000191")),
+            ],
+            ..PeriodInvoices::default()
+        };
         let simples = set(&["22222222000191"]);
         let classified = set(&["22222222000191", "33333333000191"]);
 
-        let agg = aggregate(Annex::I, brl(dec!(0)), &sales, &[], &simples, &classified)
-            .expect("aggregates");
+        let agg =
+            aggregate(Annex::I, Money::ZERO, &invoices, &simples, &classified).expect("aggregates");
 
         assert_eq!(agg.input.sales_to_individuals, brl(dec!(100)));
         assert_eq!(agg.input.sales_to_simples, brl(dec!(300)));
@@ -198,70 +369,123 @@ mod tests {
     }
 
     #[test]
-    fn only_standard_regime_suppliers_give_credit() {
-        let purchases = [
-            Purchase {
-                total: brl(dec!(6630)),
-                cbs: brl(dec!(624)),
-                ibs: brl(dec!(6)),
-                issuer_crt: Some(3),
-            },
-            Purchase {
-                total: brl(dec!(500)),
-                cbs: brl(dec!(10)),
-                ibs: brl(dec!(0)),
-                issuer_crt: Some(1),
-            },
-            Purchase {
-                total: brl(dec!(200)),
-                cbs: brl(dec!(0)),
-                ibs: brl(dec!(0)),
-                issuer_crt: None,
-            },
+    fn credit_follows_the_supplier_regime() {
+        let shown = |crt, regime| Purchase {
+            cbs: brl(dec!(104)),
+            ibs: brl(dec!(1)),
+            supplier_ibs_cbs_regime: regime,
+            ..purchase(dec!(1000), crt)
+        };
+        let simples = |crt, ibs| Purchase {
+            simples_cbs: brl(dec!(6.13)),
+            simples_ibs: brl(ibs),
+            ..purchase(dec!(1000), crt)
+        };
+        // (purchase, with credit, credits, without credit)
+        let cases = [
+            (shown(Some(3), None), dec!(1000), dec!(105), dec!(0)),
+            // Hybrid suppliers, below and above the sublimit.
+            (shown(Some(1), Some(1)), dec!(1000), dec!(105), dec!(0)),
+            (shown(Some(2), Some(1)), dec!(1000), dec!(105), dec!(0)),
+            // Pure Simples: the credit is already inside the price.
+            (
+                simples(Some(1), dec!(0.07)),
+                dec!(993.80),
+                dec!(6.20),
+                dec!(0),
+            ),
+            (simples(Some(2), dec!(0)), dec!(993.87), dec!(6.13), dec!(0)),
+            // MEI, unknown supplier, and a Simples invoice with no tax group.
+            (shown(Some(4), None), dec!(0), dec!(0), dec!(1000)),
+            (shown(None, None), dec!(0), dec!(0), dec!(1000)),
+            (shown(Some(1), None), dec!(0), dec!(0), dec!(1000)),
+            // Standard regime, zero-rated.
+            (purchase(dec!(1000), Some(3)), dec!(0), dec!(0), dec!(1000)),
         ];
-        let sales = [sale(dec!(1), Buyer::Individual)];
+        for (bought, with_credit, credits, without_credit) in cases {
+            let agg = run(&PeriodInvoices {
+                purchases: vec![bought.clone()],
+                ..PeriodInvoices::default()
+            });
+            assert_eq!(
+                agg.input.purchases_with_credit,
+                brl(with_credit),
+                "{bought:?}"
+            );
+            assert_eq!(agg.input.cbs_ibs_credits, brl(credits), "{bought:?}");
+            assert_eq!(
+                agg.input.purchases_without_credit,
+                brl(without_credit),
+                "{bought:?}"
+            );
+        }
+    }
 
-        let agg = aggregate(
-            Annex::I,
-            brl(dec!(0)),
-            &sales,
-            &purchases,
-            &set(&[]),
-            &set(&[]),
-        )
-        .expect("aggregates");
+    #[test]
+    fn returns_reduce_sales_and_purchases() {
+        let bought = Purchase {
+            cbs: brl(dec!(104)),
+            ibs: brl(dec!(1)),
+            ..purchase(dec!(1000), Some(3))
+        };
+        // Issued by the company itself, whose CRT is 1.
+        let returned = Purchase {
+            cbs: brl(dec!(10.40)),
+            ibs: brl(dec!(0.10)),
+            ..purchase(dec!(100), Some(1))
+        };
+        let agg = run(&PeriodInvoices {
+            sales: vec![
+                sale(dec!(500), Buyer::Individual),
+                sale(dec!(300), company("11111111000191")),
+            ],
+            sale_returns: vec![
+                sale(dec!(50), Buyer::Individual),
+                sale(dec!(400), company("11111111000191")),
+            ],
+            purchases: vec![bought],
+            purchase_returns: vec![returned],
+            needs_review_count: 2,
+        });
 
-        assert_eq!(agg.input.purchases_with_credit, brl(dec!(6000)));
-        assert_eq!(agg.input.cbs_ibs_credits, brl(dec!(630)));
-        assert_eq!(agg.input.purchases_without_credit, brl(dec!(700)));
-        assert_eq!(agg.summary.purchases_with_credit_count, 1);
-        assert_eq!(agg.summary.purchases_without_credit_count, 2);
+        assert_eq!(agg.input.sales_to_individuals, brl(dec!(450)));
+        assert_eq!(agg.input.sales_to_standard_regime, Money::ZERO);
+        assert_eq!(agg.summary.undeducted_sale_returns, brl(dec!(100)));
+        assert_eq!(agg.input.purchases_with_credit, brl(dec!(900)));
+        assert_eq!(agg.input.cbs_ibs_credits, brl(dec!(94.50)));
+        assert_eq!(agg.summary.needs_review_count, 2);
+    }
+
+    #[test]
+    fn flags_doubtful_standard_suppliers() {
+        let agg = run(&PeriodInvoices {
+            purchases: vec![Purchase {
+                supplier_ibs_cbs_regime: Some(2),
+                ..purchase(dec!(10), Some(3))
+            }],
+            ..PeriodInvoices::default()
+        });
+        assert_eq!(agg.summary.standard_suppliers_without_tax_count, 1);
+        assert_eq!(agg.summary.pending_option_suppliers_count, 1);
     }
 
     #[test]
     fn no_sales_gives_zero_confidence_fraction() {
-        let agg =
-            aggregate(Annex::I, brl(dec!(0)), &[], &[], &set(&[]), &set(&[])).expect("aggregates");
+        let agg = run(&PeriodInvoices::default());
         assert_eq!(agg.input.classified_fraction.value(), dec!(0));
     }
 
     #[test]
-    fn credit_above_invoice_total_is_rejected() {
-        let purchases = [Purchase {
-            total: brl(dec!(10)),
-            cbs: brl(dec!(20)),
-            ibs: brl(dec!(0)),
-            issuer_crt: Some(3),
-        }];
-        let error = aggregate(
-            Annex::I,
-            brl(dec!(0)),
-            &[],
-            &purchases,
-            &set(&[]),
-            &set(&[]),
-        )
-        .expect_err("rejected");
+    fn simples_credit_above_invoice_total_is_rejected() {
+        let invoices = PeriodInvoices {
+            purchases: vec![Purchase {
+                simples_cbs: brl(dec!(20)),
+                ..purchase(dec!(10), Some(1))
+            }],
+            ..PeriodInvoices::default()
+        };
+        let error = aggregate(Annex::I, Money::ZERO, &invoices, &set(&[]), &set(&[]))
+            .expect_err("rejected");
         assert_eq!(error.code(), "NEGATIVE_VALUE");
     }
 }

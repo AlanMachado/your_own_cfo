@@ -12,7 +12,9 @@ pub mod simples;
 pub mod trace;
 pub mod values;
 
-pub use aggregation::{Aggregation, AggregationSummary, Buyer, Purchase, Sale, aggregate};
+pub use aggregation::{
+    Aggregation, AggregationSummary, Buyer, PeriodInvoices, Purchase, Sale, aggregate,
+};
 pub use comparison::{
     Comparison, ComparisonInput, Confidence, RegimeResult, Scenario, SimplesRegime, compare,
 };
