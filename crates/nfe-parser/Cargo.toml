@@ -1,0 +1,20 @@
+[package]
+name = "nfe-parser"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
+motor = { version = "0.1.0", path = "../motor" }
+quick-xml = "0.43.0"
+rust_decimal = "1.43.0"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+rust_decimal_macros = "1.40.0"

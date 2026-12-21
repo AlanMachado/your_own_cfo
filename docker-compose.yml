@@ -1,0 +1,16 @@
+# Postgres local para desenvolvimento. As migrações rodam na primeira subida.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: cfo
+      POSTGRES_PASSWORD: cfo
+      POSTGRES_DB: cfo
+    ports:
+      - "5432:5432"
+    volumes:
+      - dados:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  dados:

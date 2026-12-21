@@ -1,0 +1,20 @@
+[package]
+name = "worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+fila = { version = "0.1.0", path = "../../crates/fila" }
+motor = { version = "0.1.0", path = "../../crates/motor" }
+nfe-parser = { version = "0.1.0", path = "../../crates/nfe-parser" }
+serde_json = "1.0.157"
+tokio = { version = "1.55.0", features = ["full"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

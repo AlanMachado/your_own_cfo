@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NF-e sintética para testes. CNPJs, CPFs e valores são fictícios. -->
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe23270112345678000199550010000000011000000010" versao="4.00">
+      <ide>
+        <cUF>23</cUF>
+        <mod>55</mod>
+        <serie>1</serie>
+        <nNF>1</nNF>
+        <dhEmi>2027-01-15T10:30:00-03:00</dhEmi>
+        <tpNF>1</tpNF>
+      </ide>
+      <emit>
+        <CNPJ>12345678000199</CNPJ>
+        <xNome>Comercio Exemplo &amp; Cia LTDA</xNome>
+        <CRT>1</CRT>
+      </emit>
+      <dest>
+        <CNPJ>98765432000155</CNPJ>
+        <xNome>Cliente Exemplo SA</xNome>
+      </dest>
+      <total>
+        <ICMSTot>
+          <vICMS>0.00</vICMS>
+          <vNF>9938.00</vNF>
+        </ICMSTot>
+        <IBSCBSTot>
+          <vBCIBSCBS>9938.00</vBCIBSCBS>
+          <gIBS>
+            <vIBS>9.94</vIBS>
+          </gIBS>
+          <gCBS>
+            <vCBS>1033.55</vCBS>
+          </gCBS>
+        </IBSCBSTot>
+      </total>
+      <cobr>
+        <dup>
+          <nDup>001</nDup>
+          <dVenc>2027-02-14</dVenc>
+          <vDup>5490.75</vDup>
+        </dup>
+        <dup>
+          <nDup>002</nDup>
+          <dVenc>2027-03-16</dVenc>
+          <vDup>5490.74</vDup>
+        </dup>
+      </cobr>
+    </infNFe>
+  </NFe>
+  <protNFe versao="4.00">
+    <infProt>
+      <chNFe>23270112345678000199550010000000011000000010</chNFe>
+      <cStat>100</cStat>
+      <xMotivo>Autorizado o uso da NF-e</xMotivo>
+    </infProt>
+  </protNFe>
+</nfeProc>

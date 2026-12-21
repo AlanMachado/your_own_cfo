@@ -1,0 +1,10 @@
+/target
+**/*.rs.bk
+.env
+.env.*
+!.env.example
+*.xml.gz
+/tmp
+.DS_Store
+.idea/
+.vscode/

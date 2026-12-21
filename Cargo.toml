@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/motor", "crates/nfe-parser", "crates/fila", "bins/worker"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "UNLICENSED"
+publish = false
+rust-version = "1.97"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+float_arithmetic = "deny"
+float_cmp = "deny"
+unwrap_used = "warn"

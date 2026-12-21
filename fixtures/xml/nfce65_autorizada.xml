@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NFC-e sintética para testes, sem destinatário (consumidor não identificado). -->
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe23270112345678000199650010000000021000000029" versao="4.00">
+      <ide>
+        <mod>65</mod>
+        <dhEmi>2027-01-16T18:05:00-03:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>12345678000199</CNPJ>
+        <CRT>1</CRT>
+      </emit>
+      <total>
+        <ICMSTot>
+          <vICMS>0.00</vICMS>
+          <vNF>150.00</vNF>
+        </ICMSTot>
+      </total>
+    </infNFe>
+  </NFe>
+  <protNFe versao="4.00">
+    <infProt>
+      <cStat>100</cStat>
+    </infProt>
+  </protNFe>
+</nfeProc>
