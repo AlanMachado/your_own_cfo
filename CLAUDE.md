@@ -37,6 +37,13 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Fila / tarefa | `JobQueue` / `Job` |
 | Importação, recálculo, relatório, expurgo | `JobKind::Import`, `Recalculation`, `Report`, `Purge` |
 | Guardar até (prazo legal) | `keep_until` |
+| Escritório de contabilidade | `office` |
+| Empresa cliente | `company` |
+| Lote de importação | `ImportBatch`, `import_batch` |
+| Evento de cancelamento | `cancellation_event` |
+| Nota de outra empresa (CNPJ não participa) | `other_cnpj` |
+| Arquivo ignorado (não é XML) | `ignored` |
+| Armazenamento de arquivos | `BlobStore` |
 
 Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e acrescente-o a esta tabela no mesmo PR.
 
@@ -67,17 +74,26 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 ## Arquitetura
 
 - `crates/engine` é puro: sem banco, rede, disco, relógio, async ou aleatoriedade. Datas e regras entram como parâmetros.
-- Dependências em um sentido só: binários → crates de infraestrutura (`job-queue`, `nfe-parser`) → `engine`. O `engine` não importa nenhum outro crate do projeto.
+- Dependências em um sentido só: binários → crates de infraestrutura (`db`, `storage`, `job-queue`, `nfe-parser`) → `engine`. Os crates de infraestrutura não dependem uns dos outros; quem junta banco, storage e parser é o binário (`bins/worker`). O `engine` não importa nenhum outro crate do projeto.
+- Lógica do worker fica em `bins/worker/src/lib.rs` e seus módulos; o `main.rs` só trata a linha de comando. Assim os testes em `bins/worker/tests/` usam a mesma lógica. Cada tipo de job roda pela trait `TaskRunner`, que permite testar o laço da fila sem banco.
 - Bibliotecas usam `thiserror`, com um código estável por variante de erro (`fn code()`, em `UPPER_SNAKE_CASE`). `anyhow` só nos binários.
 - Sem `unwrap()` fora de testes. Em testes, prefira `expect("what was expected")`.
 - Sem `unsafe` (proibido no workspace).
-- SQL fica em `migrations/`, numerado (`0002_name.sql`). Depois do primeiro deploy, uma migração publicada nunca é editada: corrija com uma nova.
+- SQL fica em `migrations/`, numerado (`0002_name.sql`). Depois do primeiro deploy, uma migração publicada nunca é editada: corrija com uma nova. Quem aplica as migrações é o worker (`db::migrate`, ao iniciar ou com `worker migrate`).
+- Queries ficam no crate `db`, sempre com as macros `sqlx::query!`/`query_as!`, conferidas na compilação. O `.cargo/config.toml` liga `SQLX_OFFLINE=true`, e a conferência usa os dados em `.sqlx/`. Depois de mudar qualquer SQL ou migração, regenere com o banco migrado e faça commit de `.sqlx/` junto:
+  ```bash
+  SQLX_OFFLINE=false DATABASE_URL=postgres://cfo:cfo@localhost:5432/cfo cargo sqlx prepare --workspace
+  ```
+  O CI falha (`cargo sqlx prepare --check`) se `.sqlx/` estiver desatualizado.
+- Arquivos (ZIPs enviados, XMLs originais, relatórios) passam pelo `storage::BlobStore`. Localmente é o SeaweedFS do `docker-compose.yml`; em produção, o Supabase Storage pela API S3. Não use MinIO: o projeto parou de publicar imagens.
+- O conteúdo enviado pelo usuário é hostil até prova em contrário: o ZIP passa pelos limites de `safe_zip` e o XML pelo limite de profundidade do `nfe-parser`.
 
 ## Testes
 
 - Toda regra de negócio tem teste. Uma mudança em fórmula vem com o caso que a justifica.
 - `crates/engine/tests/reference_case.rs` precisa bater ao centavo com o documento de requisitos. Não altere os valores esperados sem a validação do contador.
 - Invariantes vão em `proptest` (`crates/engine/tests/properties.rs`).
+- Testes de integração (Postgres + S3) leem `TEST_DATABASE_URL` e `TEST_S3_ENDPOINT` e são pulados sem elas. O CI define `REQUIRE_INTEGRATION_TESTS=1`, que transforma a ausência em falha. Cada teste cria o próprio escritório e a própria empresa, para não depender de ordem nem de dados antigos.
 - Fixtures de XML em `fixtures/xml/` são **sintéticas**. Nunca faça commit de nota fiscal real, CPF ou CNPJ de verdade (LGPD).
 
 ## Comandos para o usuário

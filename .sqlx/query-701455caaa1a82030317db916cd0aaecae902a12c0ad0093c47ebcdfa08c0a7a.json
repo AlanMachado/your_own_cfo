@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.access_key, d.doc_type, d.direction, d.total, d.cancelled, d.xml_key, d.keep_until,\n                  (SELECT count(*) FROM installment i\n                    WHERE i.company_id = d.company_id AND i.access_key = d.access_key) AS \"installments!\"\n             FROM fiscal_document d\n            WHERE d.company_id = $1\n            ORDER BY d.issued_at, d.access_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "access_key",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "access_key"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "doc_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "doc_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "direction",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "direction"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cancelled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "cancelled"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "xml_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "xml_key"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "keep_until",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "keep_until"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "installments!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "701455caaa1a82030317db916cd0aaecae902a12c0ad0093c47ebcdfa08c0a7a"
+}

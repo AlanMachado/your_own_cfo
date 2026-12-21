@@ -1,34 +1,100 @@
 //! your_own_cfo worker: consumes the job queue and runs import, recalculation,
 //! report rendering and XML purge jobs.
+//!
+//! Commands:
+//! - `worker` or `worker run`: apply pending migrations and process jobs until Ctrl+C.
+//! - `worker migrate`: apply pending migrations and exit.
+//! - `worker dev-import --cnpj ... --zip ...`: development shortcut to import a ZIP
+//!   without the API.
 
-mod tasks;
+use std::path::PathBuf;
 
-use std::time::Duration;
-
-use anyhow::Context;
-use job_queue::{JobQueue, PgJobQueue, QueueError};
+use anyhow::{Context, bail};
+use bytes::Bytes;
+use clap::{Parser, Subcommand};
+use db::PgPool;
+use job_queue::{JobKind, JobQueue, NewJob, PgJobQueue};
+use storage::{BlobStore, S3Config};
 use tokio::sync::watch;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
+use worker::safe_zip::ZipLimits;
+use worker::tasks::Tasks;
+use worker::tasks::import::{self, ImportPayload};
 
 /// Attempts before a job ends up with status `failed`.
 const MAX_ATTEMPTS: i16 = 5;
-/// Wait when the queue is empty.
-const IDLE_WAIT: Duration = Duration::from_secs(2);
+/// Office that owns companies created by `dev-import`.
+const DEV_OFFICE: &str = "Dev office";
+
+#[derive(Parser)]
+#[command(about = "your_own_cfo background worker")]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Apply pending migrations and process jobs until Ctrl+C (default).
+    Run,
+    /// Apply pending migrations and exit.
+    Migrate,
+    /// Import a local ZIP of XMLs for a company, creating the company if needed.
+    DevImport {
+        /// Company CNPJ, digits only.
+        #[arg(long)]
+        cnpj: String,
+        /// Path to the ZIP file.
+        #[arg(long)]
+        zip: PathBuf,
+        /// Company legal name.
+        #[arg(long, default_value = "Dev company")]
+        name: String,
+        /// Simples Nacional annex (I to V).
+        #[arg(long, default_value = "I")]
+        annex: String,
+        /// Run the import right away instead of leaving it for a running worker.
+        #[arg(long)]
+        now: bool,
+    },
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn")),
         )
         .init();
 
+    let cli = Cli::parse();
     let url = std::env::var("DATABASE_URL").context("set DATABASE_URL")?;
-    let queue = PgJobQueue::connect(&url, MAX_ATTEMPTS)
-        .await
-        .context("connect to Postgres")?;
+    let pool = db::connect(&url).await.context("connect to Postgres")?;
+    db::migrate(&pool).await.context("apply migrations")?;
 
+    match cli.command.unwrap_or(Command::Run) {
+        Command::Migrate => {
+            info!("migrations applied");
+            Ok(())
+        }
+        Command::Run => run(pool).await,
+        Command::DevImport {
+            cnpj,
+            zip,
+            name,
+            annex,
+            now,
+        } => dev_import(pool, &cnpj, &zip, &name, &annex, now).await,
+    }
+}
+
+fn blob_store() -> anyhow::Result<BlobStore> {
+    Ok(BlobStore::s3(&S3Config::from_env()?)?)
+}
+
+async fn run(pool: PgPool) -> anyhow::Result<()> {
+    let queue = PgJobQueue::new(pool.clone(), MAX_ATTEMPTS);
     let requeued = queue.requeue_stuck(15).await?;
     if requeued > 0 {
         warn!(
@@ -36,6 +102,11 @@ async fn main() -> anyhow::Result<()> {
             "jobs stuck in 'running' were put back in the queue"
         );
     }
+    let tasks = Tasks {
+        pool,
+        store: blob_store()?,
+        zip_limits: ZipLimits::default(),
+    };
 
     let (signal_stop, stop) = watch::channel(false);
     tokio::spawn(async move {
@@ -46,80 +117,48 @@ async fn main() -> anyhow::Result<()> {
     });
 
     info!(engine_version = engine::ENGINE_VERSION, "worker started");
-    run(&queue, stop).await;
+    worker::queue_loop::run(&queue, &tasks, stop).await;
     info!("worker stopped");
     Ok(())
 }
 
-/// Main loop. Never interrupts a job halfway: it only stops between jobs.
-async fn run<Q: JobQueue>(queue: &Q, mut stop: watch::Receiver<bool>) {
-    while !*stop.borrow() {
-        match process_next(queue).await {
-            Ok(true) => {}
-            Ok(false) => {
-                tokio::select! {
-                    _ = tokio::time::sleep(IDLE_WAIT) => {}
-                    _ = stop.changed() => {}
-                }
-            }
-            Err(e) => {
-                error!(error = %e, code = e.code(), "failed to talk to the queue");
-                tokio::time::sleep(IDLE_WAIT).await;
-            }
-        }
+async fn dev_import(
+    pool: PgPool,
+    cnpj: &str,
+    zip: &PathBuf,
+    name: &str,
+    annex: &str,
+    now: bool,
+) -> anyhow::Result<()> {
+    if cnpj.len() != 14 || !cnpj.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("--cnpj must have exactly 14 digits");
     }
-}
+    let bytes = tokio::fs::read(zip)
+        .await
+        .with_context(|| format!("read {}", zip.display()))?;
+    let store = blob_store()?;
 
-/// Claims and runs one job. Returns `false` when the queue is empty.
-async fn process_next<Q: JobQueue>(queue: &Q) -> Result<bool, QueueError> {
-    let Some(job) = queue.claim().await? else {
-        return Ok(false);
-    };
-    info!(id = job.id, kind = %job.kind, attempt = job.attempts, "job claimed");
-    match tasks::execute(&job).await {
-        Ok(()) => {
-            queue.complete(job.id).await?;
-            info!(id = job.id, "job done");
-        }
-        Err(e) => {
-            warn!(id = job.id, error = %e, "job failed");
-            queue.fail(job.id, &format!("{e:#}")).await?;
-        }
-    }
-    Ok(true)
-}
+    let office_id = db::companies::find_or_create_office(&pool, DEV_OFFICE).await?;
+    let company = db::companies::upsert_company(&pool, office_id, cnpj, name, annex).await?;
+    let batch = db::imports::create_batch(&pool, company.id).await?;
+    store.put(&batch.file_key, Bytes::from(bytes)).await?;
+    info!(company = %company.id, batch = %batch.id, "ZIP uploaded");
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use job_queue::{InMemoryJobQueue, JobKind, JobStatus, NewJob};
-    use serde_json::json;
-
-    #[tokio::test]
-    async fn empty_queue_processes_nothing() {
-        let queue = InMemoryJobQueue::new(1);
-        assert!(!process_next(&queue).await.expect("queue responds"));
+    if now {
+        let counters = import::run(&pool, &store, batch.id, ZipLimits::default()).await?;
+        println!("{}", serde_json::to_string_pretty(&counters)?);
+        return Ok(());
     }
 
-    #[tokio::test]
-    async fn unimplemented_job_ends_as_failed() {
-        let queue = InMemoryJobQueue::new(1);
-        let id = queue
-            .enqueue(NewJob {
-                kind: JobKind::Report,
-                payload: json!({ "calculation_id": "c1" }),
-            })
-            .await
-            .expect("enqueues");
-        assert!(process_next(&queue).await.expect("processes"));
-        assert!(matches!(queue.status(id).await, Some(JobStatus::Failed(_))));
-    }
-
-    #[tokio::test]
-    async fn stops_when_signaled() {
-        let queue = InMemoryJobQueue::new(1);
-        let (signal, stop) = watch::channel(true);
-        run(&queue, stop).await;
-        drop(signal);
-    }
+    let queue = PgJobQueue::new(pool, MAX_ATTEMPTS);
+    let job_id = queue
+        .enqueue(NewJob {
+            kind: JobKind::Import,
+            payload: serde_json::to_value(ImportPayload {
+                import_batch_id: batch.id,
+            })?,
+        })
+        .await?;
+    println!("import batch {} queued as job {job_id}", batch.id);
+    Ok(())
 }

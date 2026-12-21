@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE fiscal_document SET cancelled = true WHERE company_id = $1 AND access_key = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1fe8303d8ed81e81774336a2beea95ab7d27025f0aea7c9c90945a4a6fb07721"
+}

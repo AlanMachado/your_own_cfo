@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT status, total, new_documents, duplicated, cancellations, other_cnpj,\n                ignored, failed, errors\n           FROM import_batch WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "total",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "new_documents",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "new_documents"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "duplicated",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "duplicated"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cancellations",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "cancellations"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "other_cnpj",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "other_cnpj"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "ignored",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "ignored"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "failed",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "failed"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "errors",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "import_batch",
+            "name": "errors"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "407d90391cf87b1151a54305a105431362c9d2a78d03d9bbc9f979cd2a2f9e5a"
+}

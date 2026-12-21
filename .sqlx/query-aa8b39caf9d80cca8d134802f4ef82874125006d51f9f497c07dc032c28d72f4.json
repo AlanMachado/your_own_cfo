@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO installment (company_id, access_key, number, due_date, amount)\n                 VALUES ($1, $2, $3, $4, $5)\n                 ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Text",
+        "Date",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa8b39caf9d80cca8d134802f4ef82874125006d51f9f497c07dc032c28d72f4"
+}

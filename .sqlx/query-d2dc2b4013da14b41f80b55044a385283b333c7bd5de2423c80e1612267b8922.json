@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE import_batch\n            SET total = $2, new_documents = $3, duplicated = $4, cancellations = $5,\n                other_cnpj = $6, ignored = $7, failed = $8, errors = $9\n          WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Int4",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d2dc2b4013da14b41f80b55044a385283b333c7bd5de2423c80e1612267b8922"
+}
