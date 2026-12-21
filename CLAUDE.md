@@ -49,6 +49,11 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Cálculo guardado | `calculation` |
 | Agregação das notas do período | `aggregate`, `Aggregation`, `AggregationSummary` |
 | Venda / compra / comprador | `Sale` / `Purchase` / `Buyer` |
+| Finalidade da nota (`finNFe`) / direção declarada (`tpNF`) | `Purpose` / `OperationType` |
+| Receita da nota (sem IPI e ICMS-ST) | `revenue` |
+| Opção de regime do emitente (`tpRegimeIBSCBS`) | `ibs_cbs_regime` |
+| CBS e IBS devidos dentro do DAS (`gTribSN`) | `simples_cbs`, `simples_ibs` |
+| Notas do período / devoluções | `PeriodInvoices` / `sale_returns`, `purchase_returns` |
 | Origem do RBT12 (digitado / calculado) | `Rbt12Source::Entered` / `Rbt12Source::Computed` |
 | Semestre | `semester_of` |
 
@@ -79,6 +84,7 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - Todo cálculo registra os passos no `Trace` citando a `RN-xx` aplicada.
 - Regras legais entram por arquivo JSON (`worker load-rules`) e ficam em `rule_set` com `validated`. Só o contador marca um conjunto como validado. O arquivo em `dev/rules/` é de desenvolvimento e continua `"validated": false`. Dois conjuntos não podem valer nas mesmas datas (`RULE_SET_OVERLAP`).
 - A agregação das notas é pura e fica no `engine` (`aggregate`); o worker só carrega os dados e grava o resultado.
+- O crédito de uma compra segue o regime do **fornecedor** (RN-05), lido dos campos da nota, não só do CRT. O `vNF` não inclui a CBS e o IBS cobrados por fora: nunca os subtraia dele.
 
 ## Arquitetura
 

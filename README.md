@@ -53,15 +53,23 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
 
 1. As regras legais (CBS, IBS e faixas do Simples) ficam no banco como um conjunto com vigência e fonte (`rule_set`), carregado de um arquivo JSON. Dois conjuntos não podem valer nas mesmas datas.
 2. O job `recalculation` recebe `{"company_id", "period_from", "period_to"}` (datas inclusivas, horário de Brasília) e usa o conjunto de regras vigente no primeiro dia do período.
-3. O RBT12 é o digitado na empresa. Sem ele, é a soma das vendas dos 12 meses anteriores ao período.
-4. As notas do período, sem as canceladas, são separadas assim:
+3. O RBT12 é o digitado na empresa. Sem ele, é a receita das notas importadas, menos as devoluções, em 12 meses. A partir de 2027, essa janela termina um mês antes: para março de 2027, vai de fevereiro de 2026 a janeiro de 2027.
+4. As notas do período, sem as canceladas, são separadas pela direção da mercadoria (`tpNF`) e pela finalidade (`finNFe`):
    - venda com CPF ou sem destinatário: consumidor final;
    - venda a CNPJ marcado como Simples: também conta como consumidor final;
    - venda a qualquer outro CNPJ: regime regular, o padrão da RN-04;
-   - compra de emitente com CRT 3: a CBS e o IBS destacados viram crédito;
-   - demais compras: entram pelo total, sem crédito.
+   - devolução de venda: reduz as vendas do período em que ocorreu;
+   - compra de fornecedor do regime regular ou do Simples híbrido: a CBS e o IBS destacados viram crédito;
+   - compra de fornecedor do Simples puro: o crédito é só o que ele deve no DAS (`gTribSN`);
+   - compra de MEI ou sem imposto informado: sem crédito;
+   - devolução de compra: reduz a compra e o crédito;
+   - notas de ajuste, de crédito e de débito: ficam de fora e aparecem em `needs_review_count`.
+
+   O valor da venda é produtos + serviços + frete + seguro + outras despesas − descontos, sem IPI nem ICMS-ST.
 5. A confiança (RN-10) conta como classificadas as vendas a pessoa física e a clientes que o contador marcou. Um CNPJ que ficou no padrão conta como suposição.
 6. O cálculo fica guardado em `calculation`, com as entradas, a versão das regras, se elas foram validadas e a versão do motor (RN-13).
+
+Limitações atuais, à espera do contador: os CFOPs são guardados, mas ainda não filtram as saídas, então uma remessa com finalidade normal conta como venda. As notas de 2026 trazem só o imposto de teste, e a conversão para as alíquotas de 2027 ainda não existe.
 
 ## Como rodar no Windows (PowerShell)
 
@@ -95,7 +103,7 @@ docker compose logs seaweedfs-init
 
 O `docker compose ps` deve mostrar `postgres` e `seaweedfs` rodando; o `seaweedfs-init` aparece como encerrado, o que é normal, porque ele só cria o bucket e sai. O último comando deve mostrar `bucket your-own-cfo ready`. A página do SeaweedFS fica em http://localhost:9333.
 
-As migrações agora são aplicadas pelo worker, não pelo Docker. Se o seu banco local foi criado antes desta mudança, recrie-o uma vez:
+As migrações agora são aplicadas pelo worker, não pelo Docker. Recrie o banco local uma vez se ele foi criado antes dessa mudança, ou se tem notas importadas antes da migração `0004`. Essas notas não têm os campos novos, e reimportar por cima não os preenche, porque a importação pula notas que já existem:
 
 ```powershell
 docker compose down -v
@@ -169,7 +177,7 @@ Carregue as regras de desenvolvimento uma vez. Elas valem só em 2027 e **não f
 cargo run -p worker -- load-rules --file dev/rules/dev-2027-annex-i-unvalidated.json
 ```
 
-Depois de importar as notas (passo 4), compare um período. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas dos 12 meses anteriores:
+Depois de importar as notas (passo 4), compare um período. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas importadas:
 
 ```powershell
 cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 2027-01-31 --rbt12 120000 --now
