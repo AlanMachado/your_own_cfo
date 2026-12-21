@@ -66,9 +66,11 @@ async fn load_test_rules(pool: &PgPool) {
 
 struct Doc {
     direction: &'static str,
+    purpose: &'static str,
     day: NaiveDate,
     total: Decimal,
     cbs: Decimal,
+    simples_cbs: Decimal,
     issuer: &'static str,
     issuer_crt: Option<i16>,
     recipient: Option<(&'static str, &'static str)>,
@@ -82,16 +84,22 @@ async fn insert(pool: &PgPool, company_id: Uuid, doc: &Doc) -> String {
         access_key: access_key.clone(),
         direction: doc.direction,
         doc_type: "nfe55",
+        purpose: doc.purpose,
         issued_at: at(doc.day),
         issuer_cnpj: doc.issuer.into(),
         issuer_crt: doc.issuer_crt,
+        issuer_ibs_cbs_regime: None,
         recipient_tax_id: doc.recipient.map(|(_, id)| id.to_owned()),
         recipient_kind: doc.recipient.map(|(kind, _)| kind),
         total: doc.total,
+        revenue: doc.total,
         icms: dec!(0),
         iss: dec!(0),
         cbs: doc.cbs,
         ibs: dec!(0),
+        simples_cbs: doc.simples_cbs,
+        simples_ibs: dec!(0),
+        cfops: vec!["5102".into()],
         xml_key: format!("xml/test/{access_key}.xml.gz"),
         xml_sha256: "0".repeat(64),
         keep_until: date(2096, 12, 31),
@@ -106,9 +114,11 @@ async fn insert(pool: &PgPool, company_id: Uuid, doc: &Doc) -> String {
 fn sale(day: NaiveDate, total: Decimal, recipient: Option<(&'static str, &'static str)>) -> Doc {
     Doc {
         direction: "outbound",
+        purpose: "normal",
         day,
         total,
         cbs: dec!(0),
+        simples_cbs: dec!(0),
         issuer: COMPANY_CNPJ,
         issuer_crt: Some(1),
         recipient,
@@ -116,7 +126,7 @@ fn sale(day: NaiveDate, total: Decimal, recipient: Option<(&'static str, &'stati
 }
 
 /// The reference case's month: R$ 5,000 to a standard-regime company, R$ 5,000 to
-/// consumers, R$ 6,630 of purchases with R$ 630 of CBS and IBS from a CRT 3 supplier.
+/// consumers, R$ 6,000 of purchases plus R$ 630 of CBS and IBS on top from a CRT 3 supplier.
 async fn reference_month(pool: &PgPool, company_id: Uuid) {
     let day = date(2090, 1, 15);
     insert(
@@ -137,9 +147,11 @@ async fn reference_month(pool: &PgPool, company_id: Uuid) {
         company_id,
         &Doc {
             direction: "inbound",
+            purpose: "normal",
             day,
-            total: dec!(6630),
+            total: dec!(6000),
             cbs: dec!(630),
+            simples_cbs: dec!(0),
             issuer: SUPPLIER_CNPJ,
             issuer_crt: Some(3),
             recipient: Some(("cnpj", COMPANY_CNPJ)),
@@ -290,28 +302,46 @@ async fn simples_customer_counts_as_final_consumer() {
 }
 
 #[tokio::test]
-async fn rbt12_is_computed_from_the_previous_twelve_months() {
+async fn rbt12_is_computed_from_net_revenue_of_the_legal_window() {
     let Some(env) = env().await else { return };
     load_test_rules(&env.pool).await;
     let company = new_company(&env, COMPANY_CNPJ).await;
     reference_month(&env.pool, company.id).await;
-    // Inside the window: 2089-01-01 to 2089-12-31. Outside: 2088-12-31.
+    // Inside the window: 2088-12-01 to 2089-11-30. Outside: the day before and December.
     insert(
         &env.pool,
         company.id,
-        &sale(date(2089, 1, 1), dec!(150000), None),
+        &sale(date(2088, 12, 1), dec!(160000), None),
     )
     .await;
     insert(
         &env.pool,
         company.id,
-        &sale(date(2089, 12, 31), dec!(50000), None),
+        &sale(date(2089, 11, 30), dec!(50000), None),
     )
     .await;
     insert(
         &env.pool,
         company.id,
-        &sale(date(2088, 12, 31), dec!(90000), None),
+        &sale(date(2088, 11, 30), dec!(90000), None),
+    )
+    .await;
+
+    insert(
+        &env.pool,
+        company.id,
+        &sale(date(2089, 12, 15), dec!(70000), None),
+    )
+    .await;
+    // A return inside the window lowers the revenue.
+    insert(
+        &env.pool,
+        company.id,
+        &Doc {
+            direction: "inbound",
+            purpose: "return",
+            ..sale(date(2089, 6, 1), dec!(10000), None)
+        },
     )
     .await;
 
@@ -320,7 +350,7 @@ async fn rbt12_is_computed_from_the_previous_twelve_months() {
         .expect("compares");
 
     assert_eq!(outcome.input.rbt12_source, Rbt12Source::Computed);
-    assert_eq!(outcome.input.rbt12_invoices, Some(2));
+    assert_eq!(outcome.input.rbt12_invoices, Some(3));
     assert_eq!(outcome.input.aggregation.input.rbt12, brl(dec!(200000)));
     // R$ 200,000 falls into bracket 2: (200,000 × 7.3% − 5,940) ÷ 200,000 = 4.33%.
     // Pure DAS on R$ 10,000 = R$ 433.00, so the pure result is 10,000 − 433 − 6,630.
@@ -330,6 +360,54 @@ async fn rbt12_is_computed_from_the_previous_twelve_months() {
             .result(SimplesRegime::Pure, Scenario::FinalConsumer),
         Some(brl(dec!(2937.00)))
     );
+}
+
+#[tokio::test]
+async fn returns_and_simples_suppliers_change_the_input() {
+    let Some(env) = env().await else { return };
+    load_test_rules(&env.pool).await;
+    let company = new_company(&env, COMPANY_CNPJ).await;
+    db::companies::set_rbt12(&env.pool, company.id, Some(dec!(120000)))
+        .await
+        .expect("rbt12");
+    reference_month(&env.pool, company.id).await;
+    let day = date(2090, 1, 25);
+    // The business customer sends back R$ 1,000 with its own invoice.
+    insert(
+        &env.pool,
+        company.id,
+        &Doc {
+            direction: "inbound",
+            purpose: "return",
+            issuer: CUSTOMER_CNPJ,
+            issuer_crt: Some(3),
+            ..sale(day, dec!(1000), Some(("cnpj", COMPANY_CNPJ)))
+        },
+    )
+    .await;
+    // R$ 1,000 from a pure Simples supplier that owes R$ 6.20 of CBS in the DAS.
+    insert(
+        &env.pool,
+        company.id,
+        &Doc {
+            direction: "inbound",
+            simples_cbs: dec!(6.20),
+            issuer: SUPPLIER_CNPJ,
+            ..sale(day, dec!(1000), Some(("cnpj", COMPANY_CNPJ)))
+        },
+    )
+    .await;
+
+    let outcome = comparison::run(&env.pool, &january(company.id))
+        .await
+        .expect("compares");
+    let aggregation = &outcome.input.aggregation;
+
+    assert_eq!(aggregation.input.sales_to_standard_regime, brl(dec!(4000)));
+    assert_eq!(aggregation.input.cbs_ibs_credits, brl(dec!(636.20)));
+    assert_eq!(aggregation.input.purchases_with_credit, brl(dec!(6993.80)));
+    assert_eq!(aggregation.summary.sale_returns_count, 1);
+    assert_eq!(aggregation.summary.purchases_with_simples_credit_count, 1);
 }
 
 #[tokio::test]

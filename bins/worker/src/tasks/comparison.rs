@@ -8,8 +8,8 @@ use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate};
 use db::PgPool;
 use db::rules::RuleSet;
 use engine::{
-    Aggregation, Annex, Apportionment, Buyer, Comparison, Fraction, Money, Purchase, Rules, Sale,
-    SimplesBracket, TaxRate, aggregate, compare,
+    Aggregation, Annex, Apportionment, Buyer, Comparison, Fraction, Money, PeriodInvoices,
+    Purchase, Rules, Sale, SimplesBracket, TaxRate, aggregate, compare,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -31,7 +31,7 @@ pub struct RecalculationPayload {
 pub enum Rbt12Source {
     /// Typed by the accountant on the company.
     Entered,
-    /// Sum of sales in the 12 months before the period.
+    /// Revenue of the RBT12 window, from the imported invoices.
     Computed,
 }
 
@@ -72,15 +72,19 @@ fn period_bounds(
     Ok((day_start(from)?, day_start(next)?))
 }
 
-/// The 12 months before the period: `[from − 12 months, from)`.
-fn rbt12_window(from: NaiveDate) -> anyhow::Result<(NaiveDate, NaiveDate)> {
-    let start = from
-        .checked_sub_months(Months::new(12))
-        .ok_or_else(|| anyhow!("invalid date {from}"))?;
-    let last = from
-        .pred_opt()
-        .ok_or_else(|| anyhow!("invalid date {from}"))?;
-    Ok((start, last))
+/// First and last day of the 12 months that make up the RBT12 of the period's first month.
+///
+/// From 2027 on they end one month earlier: the 12 months before the month that precedes
+/// the assessment month (LC 123, art. 18, § 1; CGSN Resolution 190/2026). For March 2027,
+/// February 2026 to January 2027.
+fn rbt12_window(period_from: NaiveDate) -> anyhow::Result<(NaiveDate, NaiveDate)> {
+    let gap = if period_from.year() >= 2027 { 1 } else { 0 };
+    let window = || {
+        let month = period_from.with_day(1)?;
+        let end = month.checked_sub_months(Months::new(gap))?;
+        Some((end.checked_sub_months(Months::new(12))?, end.pred_opt()?))
+    };
+    window().ok_or_else(|| anyhow!("invalid date {period_from}"))
 }
 
 /// Converts a stored rule set into engine rules, validating every rate and share.
@@ -125,32 +129,49 @@ pub async fn load_rules(pool: &PgPool, json: &str) -> anyhow::Result<RuleSet> {
     Ok(set)
 }
 
-/// Splits the period's invoices into sales and purchases for the engine.
-pub fn split_documents(documents: &[db::comparison::PeriodDocument]) -> (Vec<Sale>, Vec<Purchase>) {
-    let mut sales = Vec::new();
-    let mut purchases = Vec::new();
+/// Splits the period's invoices into sales, purchases and returns for the engine.
+pub fn split_documents(
+    documents: &[db::comparison::PeriodDocument],
+    company_cnpj: &str,
+) -> PeriodInvoices {
+    let mut invoices = PeriodInvoices::default();
     for d in documents {
-        if d.direction == "outbound" {
-            let buyer = match (d.recipient_kind.as_deref(), &d.recipient_tax_id) {
-                (Some("cnpj"), Some(cnpj)) => Buyer::Company {
-                    cnpj: cnpj.trim().to_owned(),
-                },
-                _ => Buyer::Individual,
-            };
-            sales.push(Sale {
-                total: Money::new(d.total),
-                buyer,
-            });
-        } else {
-            purchases.push(Purchase {
-                total: Money::new(d.total),
-                cbs: Money::new(d.cbs),
-                ibs: Money::new(d.ibs),
-                issuer_crt: d.issuer_crt,
-            });
+        let issued_by_company = d.issuer_cnpj.trim() == company_cnpj;
+        let sale = || Sale {
+            amount: Money::new(d.revenue),
+            buyer: if issued_by_company {
+                match (d.recipient_kind.as_deref(), &d.recipient_tax_id) {
+                    (Some("cnpj"), Some(cnpj)) => Buyer::Company {
+                        cnpj: cnpj.trim().to_owned(),
+                    },
+                    _ => Buyer::Individual,
+                }
+            } else {
+                Buyer::Company {
+                    cnpj: d.issuer_cnpj.trim().to_owned(),
+                }
+            },
+        };
+        // On an entry the company issues itself, the CRT is the company's, not the supplier's.
+        let from_supplier = |code: Option<i16>| code.filter(|_| !issued_by_company);
+        let purchase = || Purchase {
+            total: Money::new(d.total),
+            cbs: Money::new(d.cbs),
+            ibs: Money::new(d.ibs),
+            simples_cbs: Money::new(d.simples_cbs),
+            simples_ibs: Money::new(d.simples_ibs),
+            supplier_crt: from_supplier(d.issuer_crt),
+            supplier_ibs_cbs_regime: from_supplier(d.issuer_ibs_cbs_regime),
+        };
+        match (d.direction.as_str(), d.purpose.as_str()) {
+            ("outbound", "normal" | "complementary") => invoices.sales.push(sale()),
+            ("inbound", "return") => invoices.sale_returns.push(sale()),
+            ("inbound", "normal" | "complementary") => invoices.purchases.push(purchase()),
+            ("outbound", "return") => invoices.purchase_returns.push(purchase()),
+            _ => invoices.needs_review_count += 1,
         }
     }
-    (sales, purchases)
+    invoices
 }
 
 /// Runs the comparison for a company and period and stores it.
@@ -183,14 +204,14 @@ pub async fn run(
         None => {
             let (start, last) = rbt12_window(period_from)?;
             let (from, to) = period_bounds(start, last)?;
-            let (total, count) = db::comparison::sales_total(pool, company_id, from, to).await?;
+            let (total, count) = db::comparison::revenue_total(pool, company_id, from, to).await?;
             (Money::new(total), Rbt12Source::Computed, Some(count))
         }
     };
 
     let (from, to) = period_bounds(period_from, period_to)?;
     let documents = db::comparison::period_documents(pool, company_id, from, to).await?;
-    let (sales, purchases) = split_documents(&documents);
+    let invoices = split_documents(&documents, company.cnpj.trim());
 
     let classifications = db::comparison::customer_classifications(pool, company_id).await?;
     let simples: HashSet<String> = classifications
@@ -203,7 +224,7 @@ pub async fn run(
         .map(|c| c.customer_cnpj.trim().to_owned())
         .collect();
 
-    let aggregation = aggregate(annex, rbt12, &sales, &purchases, &simples, &classified)?;
+    let aggregation = aggregate(annex, rbt12, &invoices, &simples, &classified)?;
     let comparison = compare(&aggregation.input, &rules)?;
 
     let input = StoredInput {
@@ -274,10 +295,19 @@ mod tests {
     }
 
     #[test]
-    fn rbt12_window_is_the_twelve_previous_months() {
+    fn rbt12_window_skips_the_previous_month_from_2027_on() {
         assert_eq!(
-            rbt12_window(date(2027, 7, 1)).expect("window"),
-            (date(2026, 7, 1), date(2027, 6, 30))
+            rbt12_window(date(2027, 3, 1)).expect("window"),
+            (date(2026, 2, 1), date(2027, 1, 31))
+        );
+        // Any day of the month gives the same window.
+        assert_eq!(
+            rbt12_window(date(2027, 7, 15)).expect("window"),
+            (date(2026, 6, 1), date(2027, 5, 31))
+        );
+        assert_eq!(
+            rbt12_window(date(2026, 12, 1)).expect("window"),
+            (date(2025, 12, 1), date(2026, 11, 30))
         );
     }
 
@@ -311,32 +341,61 @@ mod tests {
     }
 
     #[test]
-    fn splits_sales_and_purchases() {
-        let doc = |direction: &str, kind: Option<&str>, id: Option<&str>| {
-            db::comparison::PeriodDocument {
-                direction: direction.into(),
-                total: dec!(10),
-                cbs: dec!(1),
-                ibs: dec!(0),
-                issuer_crt: Some(3),
-                recipient_tax_id: id.map(Into::into),
-                recipient_kind: kind.map(Into::into),
-            }
-        };
-        let (sales, purchases) = split_documents(&[
-            doc("outbound", Some("cnpj"), Some("98765432000155")),
-            doc("outbound", Some("cpf"), Some("12345678909")),
-            doc("outbound", None, None),
-            doc("inbound", Some("cnpj"), Some("12345678000199")),
-        ]);
-        assert_eq!(
-            sales[0].buyer,
-            Buyer::Company {
-                cnpj: "98765432000155".into()
-            }
+    fn splits_documents_by_direction_purpose_and_issuer() {
+        const COMPANY: &str = "12345678000199";
+        const OTHER: &str = "98765432000155";
+        let doc =
+            |direction: &str, purpose: &str, issuer: &str, recipient: Option<(&str, &str)>| {
+                db::comparison::PeriodDocument {
+                    direction: direction.into(),
+                    purpose: purpose.into(),
+                    total: dec!(12),
+                    revenue: dec!(10),
+                    cbs: dec!(1),
+                    ibs: dec!(0),
+                    simples_cbs: dec!(0),
+                    simples_ibs: dec!(0),
+                    issuer_cnpj: issuer.into(),
+                    issuer_crt: Some(3),
+                    issuer_ibs_cbs_regime: None,
+                    recipient_kind: recipient.map(|(kind, _)| kind.into()),
+                    recipient_tax_id: recipient.map(|(_, id)| id.into()),
+                }
+            };
+        let company = Some(("cnpj", COMPANY));
+        let other = Some(("cnpj", OTHER));
+        let other_buyer = Buyer::Company { cnpj: OTHER.into() };
+
+        let invoices = split_documents(
+            &[
+                doc("outbound", "normal", COMPANY, other),
+                doc("outbound", "normal", COMPANY, Some(("cpf", "12345678909"))),
+                doc("outbound", "complementary", COMPANY, None),
+                // The customer returns goods with its own invoice; a consumer cannot, so the
+                // company issues the entry.
+                doc("inbound", "return", OTHER, company),
+                doc("inbound", "return", COMPANY, None),
+                doc("inbound", "normal", OTHER, company),
+                doc("inbound", "normal", COMPANY, None),
+                doc("outbound", "return", COMPANY, other),
+                doc("outbound", "debit_note", COMPANY, other),
+                doc("inbound", "adjustment", COMPANY, None),
+            ],
+            COMPANY,
         );
-        assert_eq!(sales[1].buyer, Buyer::Individual);
-        assert_eq!(sales[2].buyer, Buyer::Individual);
-        assert_eq!(purchases.len(), 1);
+
+        let buyers: Vec<&Buyer> = invoices.sales.iter().map(|s| &s.buyer).collect();
+        assert_eq!(
+            buyers,
+            [&other_buyer, &Buyer::Individual, &Buyer::Individual]
+        );
+        assert_eq!(invoices.sales[0].amount, Money::new(dec!(10)));
+        assert_eq!(invoices.sale_returns[0].buyer, other_buyer);
+        assert_eq!(invoices.sale_returns[1].buyer, Buyer::Individual);
+        assert_eq!(invoices.purchases[0].supplier_crt, Some(3));
+        assert_eq!(invoices.purchases[0].total, Money::new(dec!(12)));
+        assert_eq!(invoices.purchases[1].supplier_crt, None);
+        assert_eq!(invoices.purchase_returns.len(), 1);
+        assert_eq!(invoices.needs_review_count, 2);
     }
 }

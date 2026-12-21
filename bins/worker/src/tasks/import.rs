@@ -11,7 +11,7 @@ use db::imports::{BatchCounters, BatchStatus, FileError};
 use db::{PgConnection, companies::Company};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use nfe_parser::{DocumentType, ParsedFile, TaxId};
+use nfe_parser::{DocumentType, ParsedFile, Purpose, TaxId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use storage::BlobStore;
@@ -223,16 +223,29 @@ async fn process_file(
                     DocumentType::Nfce65 => "nfce65",
                     DocumentType::NfseNational => "nfse_national",
                 },
+                purpose: match doc.purpose {
+                    Purpose::Normal => "normal",
+                    Purpose::Complementary => "complementary",
+                    Purpose::Adjustment => "adjustment",
+                    Purpose::Return => "return",
+                    Purpose::CreditNote => "credit_note",
+                    Purpose::DebitNote => "debit_note",
+                },
                 issued_at: doc.issued_at,
                 issuer_cnpj: doc.issuer_cnpj.clone(),
                 issuer_crt: doc.issuer_crt.map(i16::from),
+                issuer_ibs_cbs_regime: doc.ibs_cbs_regime.map(i16::from),
                 recipient_tax_id,
                 recipient_kind,
                 total: doc.total.value(),
+                revenue: doc.revenue.value(),
                 icms: doc.icms.value(),
                 iss: doc.iss.value(),
                 cbs: doc.cbs.value(),
                 ibs: doc.ibs.value(),
+                simples_cbs: doc.simples_cbs.value(),
+                simples_ibs: doc.simples_ibs.value(),
+                cfops: doc.cfops.clone(),
                 xml_key: key,
                 xml_sha256: sha,
                 keep_until: keep_until(doc.issued_at.date_naive()),
