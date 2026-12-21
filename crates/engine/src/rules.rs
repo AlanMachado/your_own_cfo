@@ -16,6 +16,30 @@ pub enum Annex {
     V,
 }
 
+impl Annex {
+    /// Roman numeral used in the database and in rule files.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Annex::I => "I",
+            Annex::II => "II",
+            Annex::III => "III",
+            Annex::IV => "IV",
+            Annex::V => "V",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Annex> {
+        match code.trim() {
+            "I" => Some(Annex::I),
+            "II" => Some(Annex::II),
+            "III" => Some(Annex::III),
+            "IV" => Some(Annex::IV),
+            "V" => Some(Annex::V),
+            _ => None,
+        }
+    }
+}
+
 /// CBS and IBS shares of the DAS ("partilha"). The other shares (IRPJ, CSLL, CPP, ICMS, ISS)
 /// are not used by any Phase 1 calculation and are left out of the model for now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
