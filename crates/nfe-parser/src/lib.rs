@@ -30,6 +30,24 @@ pub enum DocumentType {
     NfseNational,
 }
 
+/// Direction the issuer declared (`tpNF`): goods coming in to the issuer, or going out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationType {
+    Entry,
+    Exit,
+}
+
+/// Why the invoice was issued (`finNFe`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Normal,
+    Complementary,
+    Adjustment,
+    Return,
+    CreditNote,
+    DebitNote,
+}
+
 /// Brazilian taxpayer id: CPF for individuals, CNPJ for companies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaxId {
@@ -51,23 +69,32 @@ pub struct FiscalDocument {
     pub access_key: String,
     pub issued_at: DateTime<FixedOffset>,
     pub issuer_cnpj: String,
-    /// NF-e tax regime code (CRT): 1 = Simples Nacional, 3 = standard regime (creditable).
+    pub operation: OperationType,
+    pub purpose: Purpose,
+    /// NF-e tax regime code (CRT): 1 = Simples Nacional, 2 = Simples above the state
+    /// sublimit, 3 = standard regime, 4 = MEI.
     pub issuer_crt: Option<u8>,
+    /// `tpRegimeIBSCBS`: 1 = Simples company paying IBS and CBS under the standard regime
+    /// ("híbrido"); 2 to 4 = CRT 3 with a pending Simples option. Absent otherwise.
+    pub ibs_cbs_regime: Option<u8>,
     /// Absent on an NFC-e for an unidentified consumer.
     pub recipient: Option<TaxId>,
+    /// `vNF`. It does not include the CBS and IBS charged on top (NT 2025.002, rule W16-10).
     pub total: Money,
+    /// Gross revenue of the operation: products + services + freight + insurance + other
+    /// charges − discounts. Unlike `total`, leaves out ICMS-ST and IPI.
+    pub revenue: Money,
     pub icms: Money,
     pub iss: Money,
+    /// CBS and IBS shown under the standard regime (`gIBSCBS`).
     pub cbs: Money,
     pub ibs: Money,
+    /// CBS and IBS a Simples issuer pays inside the DAS (`gTribSN`).
+    pub simples_cbs: Money,
+    pub simples_ibs: Money,
+    /// Distinct CFOPs of the items, sorted.
+    pub cfops: Vec<String>,
     pub installments: Vec<Installment>,
-}
-
-impl FiscalDocument {
-    /// The issuer is in the standard regime, so the purchase generates CBS and IBS credit.
-    pub fn issuer_in_standard_regime(&self) -> bool {
-        self.issuer_crt == Some(3)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,14 +115,22 @@ pub enum Direction {
     Outbound,
 }
 
-/// Direction of the document for the company. `None` when it is neither issuer nor recipient.
+/// Direction of the goods for the company. `None` when it is neither issuer nor recipient.
+///
+/// The issuer may document goods coming in (`tpNF` = 0), such as a consumer's return, so
+/// being the issuer does not make the invoice an outbound one.
 pub fn direction(doc: &FiscalDocument, company_cnpj: &str) -> Option<Direction> {
-    if doc.issuer_cnpj == company_cnpj {
-        Some(Direction::Outbound)
-    } else if doc.recipient == Some(TaxId::Cnpj(company_cnpj.to_owned())) {
-        Some(Direction::Inbound)
-    } else {
-        None
+    let is_issuer = doc.issuer_cnpj == company_cnpj;
+    let is_recipient =
+        matches!(&doc.recipient, Some(TaxId::Cnpj(cnpj)) if cnpj.as_str() == company_cnpj);
+    match (is_issuer, is_recipient, doc.operation) {
+        (true, _, OperationType::Exit) | (false, true, OperationType::Entry) => {
+            Some(Direction::Outbound)
+        }
+        (true, _, OperationType::Entry) | (false, true, OperationType::Exit) => {
+            Some(Direction::Inbound)
+        }
+        (false, false, _) => None,
     }
 }
 
@@ -135,31 +170,56 @@ fn parse_nfe(idx: &XmlIndex) -> Result<FiscalDocument, ParseError> {
         .map(|v| TaxId::Cnpj(v.to_owned()))
         .or_else(|| idx.text(&at("dest/CPF")).map(|v| TaxId::Cpf(v.to_owned())));
 
-    let issuer_crt = idx
-        .text(&at("emit/CRT"))
-        .map(|v| {
-            v.parse::<u8>().map_err(|_| ParseError::InvalidField {
-                field: "emit/CRT",
-                value: v.to_owned(),
-            })
-        })
-        .transpose()?;
+    let operation = match required(idx, &at("ide/tpNF"), "ide/tpNF")? {
+        "0" => OperationType::Entry,
+        "1" => OperationType::Exit,
+        other => return Err(invalid("ide/tpNF", other)),
+    };
+    let purpose = match required(idx, &at("ide/finNFe"), "ide/finNFe")? {
+        "1" => Purpose::Normal,
+        "2" => Purpose::Complementary,
+        "3" => Purpose::Adjustment,
+        "4" => Purpose::Return,
+        "5" => Purpose::CreditNote,
+        "6" => Purpose::DebitNote,
+        other => return Err(invalid("ide/finNFe", other)),
+    };
+
+    let totals = |field: &str, name| optional_money(idx, &at(&format!("total/{field}")), name);
+    let products = required(idx, &at("total/ICMSTot/vProd"), "total/ICMSTot/vProd")?;
+    let revenue = money(products, "total/ICMSTot/vProd")?
+        + totals("ISSQNtot/vServ", "total/ISSQNtot/vServ")?
+        + totals("ICMSTot/vFrete", "total/ICMSTot/vFrete")?
+        + totals("ICMSTot/vSeg", "total/ICMSTot/vSeg")?
+        + totals("ICMSTot/vOutro", "total/ICMSTot/vOutro")?
+        - totals("ICMSTot/vDesc", "total/ICMSTot/vDesc")?;
+
+    let mut cfops = idx.texts(&at("det/prod/CFOP")).to_vec();
+    cfops.sort_unstable();
+    cfops.dedup();
 
     Ok(FiscalDocument {
         doc_type,
         access_key,
         issued_at: datetime(required(idx, &at("ide/dhEmi"), "ide/dhEmi")?, "ide/dhEmi")?,
         issuer_cnpj: required(idx, &at("emit/CNPJ"), "emit/CNPJ")?.to_owned(),
-        issuer_crt,
+        operation,
+        purpose,
+        issuer_crt: optional_code(idx, &at("emit/CRT"), "emit/CRT")?,
+        ibs_cbs_regime: optional_code(idx, &at("emit/tpRegimeIBSCBS"), "emit/tpRegimeIBSCBS")?,
         recipient,
         total: money(
             required(idx, &at("total/ICMSTot/vNF"), "total/ICMSTot/vNF")?,
             "total/ICMSTot/vNF",
         )?,
+        revenue,
         icms: optional_money(idx, &at("total/ICMSTot/vICMS"), "total/ICMSTot/vICMS")?,
         iss: optional_money(idx, &at("total/ISSQNtot/vISS"), "total/ISSQNtot/vISS")?,
         cbs: optional_money(idx, &at("total/IBSCBSTot/gCBS/vCBS"), "IBSCBSTot/gCBS/vCBS")?,
         ibs: optional_money(idx, &at("total/IBSCBSTot/gIBS/vIBS"), "IBSCBSTot/gIBS/vIBS")?,
+        simples_cbs: totals("IBSCBSTot/gTribSN/vCBSSN", "IBSCBSTot/gTribSN/vCBSSN")?,
+        simples_ibs: totals("IBSCBSTot/gTribSN/vIBSSN", "IBSCBSTot/gTribSN/vIBSSN")?,
+        cfops,
         installments: installments(idx, &at("cobr/dup"))?,
     })
 }
@@ -214,6 +274,23 @@ fn installments(idx: &XmlIndex, base: &str) -> Result<Vec<Installment>, ParseErr
 
 fn required<'a>(idx: &'a XmlIndex, path: &str, name: &'static str) -> Result<&'a str, ParseError> {
     idx.text(path).ok_or(ParseError::MissingField(name))
+}
+
+fn invalid(field: &'static str, value: &str) -> ParseError {
+    ParseError::InvalidField {
+        field,
+        value: value.to_owned(),
+    }
+}
+
+fn optional_code(
+    idx: &XmlIndex,
+    path: &str,
+    field: &'static str,
+) -> Result<Option<u8>, ParseError> {
+    idx.text(path)
+        .map(|v| v.parse::<u8>().map_err(|_| invalid(field, v)))
+        .transpose()
 }
 
 fn optional_money(idx: &XmlIndex, path: &str, name: &'static str) -> Result<Money, ParseError> {
