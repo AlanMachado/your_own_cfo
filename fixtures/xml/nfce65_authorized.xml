@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- NFC-e sintética para testes, sem destinatário (consumidor não identificado). -->
+<!-- Synthetic NFC-e for tests, with no recipient (unidentified consumer). -->
 <nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
   <NFe>
     <infNFe Id="NFe23270112345678000199650010000000021000000029" versao="4.00">

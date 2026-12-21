@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- NF-e sintética para testes. CNPJs, CPFs e valores são fictícios. -->
+<!-- Synthetic NF-e for tests. CNPJs, CPFs and amounts are fictitious. -->
 <nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
   <NFe>
     <infNFe Id="NFe23270112345678000199550010000000011000000010" versao="4.00">
@@ -13,12 +13,12 @@
       </ide>
       <emit>
         <CNPJ>12345678000199</CNPJ>
-        <xNome>Comercio Exemplo &amp; Cia LTDA</xNome>
+        <xNome>Example Store &amp; Co LTDA</xNome>
         <CRT>1</CRT>
       </emit>
       <dest>
         <CNPJ>98765432000155</CNPJ>
-        <xNome>Cliente Exemplo SA</xNome>
+        <xNome>Example Customer SA</xNome>
       </dest>
       <total>
         <ICMSTot>

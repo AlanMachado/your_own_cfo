@@ -1,5 +1,5 @@
 [package]
-name = "fila"
+name = "job-queue"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
