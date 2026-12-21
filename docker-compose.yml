@@ -1,4 +1,4 @@
-# Postgres local para desenvolvimento. As migrações rodam na primeira subida.
+# Local Postgres for development. Migrations run on first start.
 services:
   postgres:
     image: postgres:17
@@ -9,8 +9,8 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - dados:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data
       - ./migrations:/docker-entrypoint-initdb.d:ro
 
 volumes:
-  dados:
+  pgdata:
