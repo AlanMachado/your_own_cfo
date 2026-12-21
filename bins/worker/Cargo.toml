@@ -18,3 +18,18 @@ serde_json = "1.0.157"
 tokio = { version = "1.55.0", features = ["full"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+db = { version = "0.1.0", path = "../../crates/db" }
+storage = { version = "0.1.0", path = "../../crates/storage" }
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
+flate2 = "1.1.11"
+sha2 = "0.11.3"
+hex = "0.4.3"
+bytes = "1.12.2"
+uuid = { version = "1.29.3", features = ["serde", "v4"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
+clap = { version = "4.6.10", features = ["derive"] }
+rust_decimal = "1.43.0"
+serde = { version = "1.0.230", features = ["derive"] }
+
+[dev-dependencies]
+rust_decimal_macros = "1.40.0"
