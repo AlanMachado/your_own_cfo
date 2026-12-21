@@ -11,9 +11,9 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 
 | Parte | Situação |
 | --- | --- |
-| `crates/motor`: alíquota efetiva do Simples e comparador puro × híbrido | Pronto e testado com o caso de referência |
+| `crates/engine`: alíquota efetiva do Simples e comparador puro × híbrido | Pronto e testado com o caso de referência |
 | `crates/nfe-parser`: leitura de NF-e, NFC-e e cancelamentos | Pronto e testado com XMLs sintéticos; NFS-e nacional pendente |
-| `crates/fila`: fila de tarefas no Postgres | Pronto, com implementação em memória para testes |
+| `crates/job-queue`: fila de tarefas no Postgres | Pronta, com implementação em memória para testes |
 | `bins/worker`: laço de execução das tarefas | Estrutura pronta; as tarefas ainda não têm implementação |
 | Caixa seguro, API, telas | Ainda não iniciados |
 
@@ -21,34 +21,87 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 
 ```text
 crates/
-  motor/        cálculos puros: sem banco, rede, disco ou relógio
+  engine/       cálculos puros: sem banco, rede, disco ou relógio
   nfe-parser/   XML → documentos fiscais (quick-xml, em streaming)
-  fila/         fila de tarefas na tabela `job` (FOR UPDATE SKIP LOCKED)
+  job-queue/    fila de tarefas na tabela `job` (FOR UPDATE SKIP LOCKED)
 bins/
-  worker/       consome a fila: importação, recálculo, relatório, expurgo
+  worker/       consome a fila: import, recalculation, report, purge
 migrations/     SQL aplicado em ordem
 fixtures/xml/   XMLs sintéticos para testes (nunca dados reais)
 ```
 
-A dependência entre crates segue um sentido só: `worker` → `fila`, `nfe-parser` → `motor`. O motor não depende de nenhum outro crate do projeto.
+A dependência entre crates segue um sentido só: `worker` → `job-queue`, `nfe-parser` → `engine`. O `engine` não depende de nenhum outro crate do projeto.
 
-## Como rodar
+O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês. A documentação e os textos mostrados ao usuário final ficam em português. Veja o glossário no [CLAUDE.md](CLAUDE.md).
 
-Pré-requisitos: Rust 1.97 (o `rust-toolchain.toml` instala a versão certa) e Docker para o Postgres local.
+## Como rodar no Windows (PowerShell)
 
-```bash
-# Testes e verificações, os mesmos do CI
+Pré-requisitos: [Rust](https://rustup.rs) (o `rust-toolchain.toml` instala a versão 1.97.0), [Docker Desktop](https://www.docker.com/products/docker-desktop/) aberto com "Engine running" e Git.
+
+### 1. Testes e verificações (os mesmos do CI)
+
+```powershell
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+```
 
-# Postgres local com as migrações aplicadas
+Só o caso de referência dos R$ 10 mil:
+
+```powershell
+cargo test -p engine --test reference_case
+```
+
+### 2. Postgres local
+
+```powershell
 docker compose up -d
-cp .env.example .env
+docker compose exec postgres psql -U cfo -d cfo -c "\d job"
+```
 
-# Worker
-export $(cat .env | xargs)
+As migrações só rodam quando o volume do banco é criado. Depois de puxar uma migração nova ou alterada, recrie o banco:
+
+```powershell
+docker compose down -v
+docker compose up -d
+```
+
+### 3. Worker (terminal 1)
+
+```powershell
+$env:DATABASE_URL = "postgres://cfo:cfo@localhost:5432/cfo"
+$env:RUST_LOG = "info"
 cargo run -p worker
+```
+
+Espere aparecer `worker started`. As variáveis valem só para essa janela.
+
+### 4. Mandar uma tarefa para a fila (terminal 2)
+
+```powershell
+docker compose exec postgres psql -U cfo -d cfo -c "insert into job (kind, payload) values ('recalculation', jsonb_build_object('company_id', 'test'));"
+```
+
+O `jsonb_build_object` evita aspas duplas, que o PowerShell remove ao repassar o comando para o Docker.
+
+Acompanhar o estado das tarefas:
+
+```powershell
+docker compose exec postgres psql -U cfo -d cfo -c "select id, kind, status, attempts, error, run_at from job;"
+```
+
+Antecipar a próxima tentativa, sem esperar o intervalo:
+
+```powershell
+docker compose exec postgres psql -U cfo -d cfo -c "update job set run_at = now() where status = 'queued';"
+```
+
+### 5. Parar
+
+`Ctrl+C` no terminal do worker encerra depois da tarefa atual. Para desligar o Postgres:
+
+```powershell
+docker compose down
 ```
 
 ## Fluxo de trabalho
@@ -59,7 +112,7 @@ cargo run -p worker
 | `develop` | Integração do desenvolvimento |
 | `feature/<task_number>_<funcionalidade_nome>` | Uma tarefa, criada a partir de `develop` |
 
-O número da tarefa começa em 0, e o nome da funcionalidade usa `snake_case`, sem acentos. Exemplo: `feature/0_importacao_xml`.
+O número da tarefa começa em 0, e o nome da funcionalidade usa `snake_case` em inglês, sem acentos. Exemplo: `feature/1_xml_import`.
 
 Cada feature volta para `develop` por pull request, com o CI verde. A `develop` vai para a `main` quando uma versão é liberada.
 

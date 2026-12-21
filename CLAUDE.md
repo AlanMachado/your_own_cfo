@@ -2,50 +2,87 @@
 
 Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README para o contexto do produto. As regras de negócio (`RN-xx`) seguem o documento de requisitos da Fase 1.
 
+## Idioma
+
+- **Todo código é escrito em inglês:** nomes de crates, módulos, arquivos, tipos, funções, variáveis, campos, comentários, doc comments, mensagens de erro, logs, nomes de testes, tabelas e colunas SQL, valores de enums no banco e chaves de JSON.
+- Ficam em português só os **textos exibidos ao usuário final** (contador e empresário), como `CalcStep::description` e `CalcStep::formula` na memória de cálculo, e o formato brasileiro de número (`R$ 1.234,56`, `10,4%`).
+- Mensagens de erro são para desenvolvedores, em inglês. A tela traduz para o usuário a partir do código estável do erro (`fn code()`).
+- Siglas e termos legais brasileiros sem tradução fiel ficam como estão, em minúsculas nos identificadores: `das`, `cbs`, `ibs`, `icms`, `iss`, `rbt12`, `cnpj`, `cpf`, `crt`, `Simples`.
+- Documentação (README, este arquivo, docs) e mensagens de commit continuam em português.
+
+## Glossário (termo do negócio → nome no código)
+
+| Português | Código |
+| --- | --- |
+| Dinheiro / valor em reais | `Money` |
+| Alíquota | `TaxRate` |
+| Fração, fatia, participação | `Fraction` |
+| Alíquota efetiva | `EffectiveRate`, `effective_rate` |
+| Anexo do Simples | `Annex` |
+| Faixa de faturamento | `SimplesBracket` |
+| Alíquota nominal / parcela a deduzir | `nominal_rate` / `deduction` |
+| Partilha do DAS | `Apportionment` |
+| Regras legais, vigência | `Rules`, `effective_from` |
+| Simples puro / híbrido | `SimplesRegime::Pure` / `SimplesRegime::Hybrid` |
+| Regime regular | standard regime (`B2bStandardRegime`, `sales_to_standard_regime`) |
+| Consumidor final | `Scenario::FinalConsumer` |
+| Ponto de equilíbrio | `break_even` |
+| Memória de cálculo | `Trace`, `CalcStep` |
+| Nota fiscal / documento fiscal | `FiscalDocument` |
+| Chave de acesso | `access_key` |
+| Emitente / destinatário | `issuer` / `recipient` |
+| Duplicata | `Installment` |
+| Entrada / saída | `Direction::Inbound` / `Direction::Outbound` |
+| Cancelamento | `CancellationEvent` |
+| Fila / tarefa | `JobQueue` / `Job` |
+| Importação, recálculo, relatório, expurgo | `JobKind::Import`, `Recalculation`, `Report`, `Purge` |
+| Guardar até (prazo legal) | `keep_until` |
+
+Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e acrescente-o a esta tabela no mesmo PR.
+
 ## Branches e pull requests
 
 - `main` = produção. `develop` = desenvolvimento. Nunca faça commit direto nelas: todo trabalho entra por pull request.
 - Nome da branch: `feature/<task_number>_<funcionalidade_nome>`.
   - `task_number` começa em 0 e sobe uma unidade por tarefa.
-  - `funcionalidade_nome` em `snake_case`, sem acentos. Exemplo: `feature/3_comparador_relatorio_pdf`.
+  - `funcionalidade_nome` em `snake_case`, em inglês, sem acentos. Exemplo: `feature/3_comparison_pdf_report`.
 - A feature sai de `develop` e volta para `develop` por PR. A `develop` vai para a `main` numa liberação de versão.
 - Um PR só é aberto com o CI verde localmente (ver "Antes de enviar").
 
 ## Commits
 
 - Mensagens em português, no imperativo, com o tipo na frente (Conventional Commits): `feat:`, `fix:`, `test:`, `docs:`, `refactor:`, `chore:`, `ci:`.
-- Exemplo: `feat(motor): calcula o ponto de equilíbrio entre puro e híbrido`.
+- Exemplo: `feat(engine): calcula o ponto de equilíbrio entre puro e híbrido`.
 - Um commit por mudança lógica; nada de "ajustes" genéricos.
 
 ## Dinheiro e cálculo (regras inegociáveis)
 
-- Valores monetários são sempre `Dinheiro`; alíquotas, `Aliquota`; partes de um todo, `Fracao` (`crates/motor/src/valores.rs`).
+- Valores monetários são sempre `Money`; alíquotas, `TaxRate`; partes de um todo, `Fraction` (`crates/engine/src/values.rs`).
 - **Nunca** use `f32` ou `f64` para dinheiro, alíquota ou percentual. O clippy está configurado para recusar aritmética de ponto flutuante.
-- Arredonde só o valor final de cada tributo, com `Dinheiro::arredondar` (duas casas, metade para cima — RN-01). Nunca arredonde passos intermediários.
+- Arredonde só o valor final de cada tributo, com `Money::rounded` (duas casas, metade para cima — RN-01). Nunca arredonde passos intermediários.
 - Decimais trafegam em JSON como string, nunca como número.
 - Regras legais (alíquotas, faixas, partilha) são **dados** com vigência e fonte legal, carregados de fora. Nenhuma alíquota fica escrita no código, exceto em testes.
-- Todo cálculo registra os passos na memória de cálculo citando a `RN-xx` aplicada.
+- Todo cálculo registra os passos no `Trace` citando a `RN-xx` aplicada.
 
 ## Arquitetura
 
-- `crates/motor` é puro: sem banco, rede, disco, relógio, async ou aleatoriedade. Datas e regras entram como parâmetros.
-- Dependências em um sentido só: binários → crates de infraestrutura (`fila`, `nfe-parser`) → `motor`. O `motor` não importa nenhum outro crate do projeto.
-- Bibliotecas usam `thiserror`, com um código estável por variante de erro (`fn codigo()`). `anyhow` só nos binários.
-- Sem `unwrap()` fora de testes. Em testes, prefira `expect("o que se esperava")`.
+- `crates/engine` é puro: sem banco, rede, disco, relógio, async ou aleatoriedade. Datas e regras entram como parâmetros.
+- Dependências em um sentido só: binários → crates de infraestrutura (`job-queue`, `nfe-parser`) → `engine`. O `engine` não importa nenhum outro crate do projeto.
+- Bibliotecas usam `thiserror`, com um código estável por variante de erro (`fn code()`, em `UPPER_SNAKE_CASE`). `anyhow` só nos binários.
+- Sem `unwrap()` fora de testes. Em testes, prefira `expect("what was expected")`.
 - Sem `unsafe` (proibido no workspace).
-- SQL fica em `migrations/`, numerado (`0002_nome.sql`). Uma migração publicada nunca é editada: corrija com uma nova.
-
-## Nomes e idioma
-
-- Tipos, funções e variáveis do domínio em português, sem acentos nos identificadores (`aliquota_efetiva`, `EntradaComparador`). Termos técnicos consagrados podem ficar em inglês (`payload`, `pool`).
-- Comentários, mensagens de erro e documentação em português.
+- SQL fica em `migrations/`, numerado (`0002_name.sql`). Depois do primeiro deploy, uma migração publicada nunca é editada: corrija com uma nova.
 
 ## Testes
 
 - Toda regra de negócio tem teste. Uma mudança em fórmula vem com o caso que a justifica.
-- `crates/motor/tests/caso_referencia.rs` precisa bater ao centavo com o documento de requisitos. Não altere os valores esperados sem a validação do contador.
-- Invariantes vão em `proptest` (`crates/motor/tests/propriedades.rs`).
+- `crates/engine/tests/reference_case.rs` precisa bater ao centavo com o documento de requisitos. Não altere os valores esperados sem a validação do contador.
+- Invariantes vão em `proptest` (`crates/engine/tests/properties.rs`).
 - Fixtures de XML em `fixtures/xml/` são **sintéticas**. Nunca faça commit de nota fiscal real, CPF ou CNPJ de verdade (LGPD).
+
+## Comandos para o usuário
+
+O desenvolvedor usa Windows. Ao passar comandos para ele rodar na máquina dele, use **PowerShell**, não bash. Em comandos `psql` repassados pelo `docker compose exec`, evite aspas duplas dentro do SQL (use `jsonb_build_object` para JSON).
 
 ## Antes de enviar
 
