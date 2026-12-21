@@ -11,12 +11,13 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 
 | Parte | Situação |
 | --- | --- |
-| `crates/engine`: alíquota efetiva do Simples e comparador puro × híbrido | Pronto e testado com o caso de referência |
+| `crates/engine`: alíquota efetiva do Simples, comparador puro × híbrido e agregação das notas | Pronto e testado com o caso de referência |
 | `crates/nfe-parser`: leitura de NF-e, NFC-e e cancelamentos | Pronto e testado com XMLs sintéticos; NFS-e nacional pendente |
 | `crates/job-queue`: fila de tarefas no Postgres | Pronta, com implementação em memória para testes |
-| `crates/db`: acesso ao banco com queries checadas na compilação | Escritórios, empresas, lotes de importação, notas, duplicatas e cancelamentos |
+| `crates/db`: acesso ao banco com queries checadas na compilação | Escritórios, empresas, importação, regras legais, classificação de clientes e cálculos |
 | `crates/storage`: arquivos no S3 (SeaweedFS local, Supabase Storage em produção) | Pronto |
-| `bins/worker`: importação de ZIP de XMLs | Pronta; recálculo, relatório e expurgo ainda pendentes |
+| `bins/worker`: importação de ZIP de XMLs e comparador com as notas importadas | Prontos; relatório e expurgo ainda pendentes |
+| Tabelas legais validadas pelo contador | Pendente: só existe um arquivo de desenvolvimento **não validado** |
 | Caixa seguro, API, telas | Ainda não iniciados |
 
 ## Estrutura
@@ -33,6 +34,7 @@ bins/
 migrations/     SQL aplicado em ordem pelo worker
 fixtures/xml/   XMLs sintéticos para testes (nunca dados reais)
 dev/seaweedfs/  credenciais de desenvolvimento e criação do bucket
+dev/rules/      regras legais de desenvolvimento (não validadas)
 ```
 
 A dependência entre crates segue um sentido só: `worker` → `db`, `storage`, `job-queue`, `nfe-parser` → `engine`. O `engine` não depende de nenhum outro crate do projeto.
@@ -46,6 +48,20 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
 3. Cada XML é lido, conferido com o CNPJ da empresa (entrada, saída ou de outra empresa) e guardado comprimido em `xml/<empresa>/<sha256>.xml.gz` até 31/12 do quinto ano seguinte à emissão.
 4. Notas, duplicatas e cancelamentos vão para o banco. A chave é `(empresa, chave de acesso)`, então reimportar o mesmo ZIP não duplica nada, e um cancelamento que chega antes da nota é aplicado quando a nota chegar.
 5. O lote guarda os contadores e até mil erros por arquivo, com o código estável de cada um. ZIP inválido encerra o lote como `failed` sem novas tentativas; falha de banco ou storage devolve o job para a fila.
+
+### Como o comparador usa as notas
+
+1. As regras legais (CBS, IBS e faixas do Simples) ficam no banco como um conjunto com vigência e fonte (`rule_set`), carregado de um arquivo JSON. Dois conjuntos não podem valer nas mesmas datas.
+2. O job `recalculation` recebe `{"company_id", "period_from", "period_to"}` (datas inclusivas, horário de Brasília) e usa o conjunto de regras vigente no primeiro dia do período.
+3. O RBT12 é o digitado na empresa. Sem ele, é a soma das vendas dos 12 meses anteriores ao período.
+4. As notas do período, sem as canceladas, são separadas assim:
+   - venda com CPF ou sem destinatário: consumidor final;
+   - venda a CNPJ marcado como Simples: também conta como consumidor final;
+   - venda a qualquer outro CNPJ: regime regular, o padrão da RN-04;
+   - compra de emitente com CRT 3: a CBS e o IBS destacados viram crédito;
+   - demais compras: entram pelo total, sem crédito.
+5. A confiança (RN-10) conta como classificadas as vendas a pessoa física e a clientes que o contador marcou. Um CNPJ que ficou no padrão conta como suposição.
+6. O cálculo fica guardado em `calculation`, com as entradas, a versão das regras, se elas foram validadas e a versão do motor (RN-13).
 
 ## Como rodar no Windows (PowerShell)
 
@@ -145,18 +161,48 @@ docker compose exec postgres psql -U cfo -d cfo -c "select jsonb_pretty(errors) 
 
 Os XMLs guardados podem ser vistos no navegador de arquivos do SeaweedFS, em http://localhost:8888/buckets/your-own-cfo/.
 
-### 6. Outras tarefas na fila
+### 6. Comparar puro × híbrido
 
-Os outros tipos ainda falham de propósito com "not implemented yet", o que serve para ver as novas tentativas:
+Carregue as regras de desenvolvimento uma vez. Elas valem só em 2027 e **não foram validadas por um contador**; o worker avisa isso em cada cálculo.
 
 ```powershell
-docker compose exec postgres psql -U cfo -d cfo -c "insert into job (kind, payload) values ('recalculation', jsonb_build_object('company_id', 'test'));"
+cargo run -p worker -- load-rules --file dev/rules/dev-2027-annex-i-unvalidated.json
+```
+
+Depois de importar as notas (passo 4), compare um período. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas dos 12 meses anteriores:
+
+```powershell
+cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 2027-01-31 --rbt12 120000 --now
+```
+
+O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro.
+
+Para marcar um cliente CNPJ como Simples, ou confirmar que ele é do regime regular:
+
+```powershell
+cargo run -p worker -- dev-classify --cnpj 12345678000199 --customer 98765432000155 --regime simples
+```
+
+Sem `--now`, o `dev-compare` só coloca o job `recalculation` na fila para o worker. Os cálculos guardados:
+
+```powershell
+docker compose exec postgres psql -U cfo -d cfo -c "select id, period_from, period_to, rules_version, rules_validated, result->>'recommendation' as recommendation, created_at from calculation order by created_at desc limit 5;"
+```
+
+As regras de desenvolvimento só têm a 1ª faixa do Anexo I, ou seja, RBT12 de até R$ 180 mil. Acima disso, o cálculo falha com `RBT12_ABOVE_BRACKETS` até as tabelas reais serem carregadas.
+
+### 7. Outras tarefas na fila
+
+Relatório e expurgo ainda falham de propósito com "not implemented yet", o que serve para ver as novas tentativas:
+
+```powershell
+docker compose exec postgres psql -U cfo -d cfo -c "insert into job (kind, payload) values ('report', jsonb_build_object('calculation_id', 'test'));"
 docker compose exec postgres psql -U cfo -d cfo -c "update job set run_at = now() where status = 'queued';"
 ```
 
 O `jsonb_build_object` evita aspas duplas, que o PowerShell remove ao repassar o comando para o Docker. O segundo comando antecipa a próxima tentativa, sem esperar o intervalo.
 
-### 7. Parar
+### 8. Parar
 
 `Ctrl+C` no terminal do worker encerra depois da tarefa atual. Para desligar os serviços:
 
