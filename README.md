@@ -73,10 +73,11 @@ cargo test -p engine --test reference_case
 
 ```powershell
 docker compose up -d
+docker compose ps
 docker compose logs seaweedfs-init
 ```
 
-O último comando deve mostrar `bucket your-own-cfo ready`. A página do SeaweedFS fica em http://localhost:9333.
+O `docker compose ps` deve mostrar `postgres` e `seaweedfs` rodando; o `seaweedfs-init` aparece como encerrado, o que é normal, porque ele só cria o bucket e sai. O último comando deve mostrar `bucket your-own-cfo ready`. A página do SeaweedFS fica em http://localhost:9333.
 
 As migrações agora são aplicadas pelo worker, não pelo Docker. Se o seu banco local foi criado antes desta mudança, recrie-o uma vez:
 
@@ -118,7 +119,9 @@ Importar na hora, sem a fila (cria o escritório "Dev office" e a empresa, se n�
 cargo run -p worker -- dev-import --cnpj 12345678000199 --zip $env:TEMP\notas.zip --now
 ```
 
-O resultado esperado com os fixtures é `new_documents: 2`, `cancellations: 1` e `failed: 3` (nota não autorizada, CT-e e NFS-e nacional, ainda não suportados). Rodar de novo dá `duplicated: 3` e nenhuma nota nova.
+Com `--now` basta o Docker estar no ar: o próprio comando faz a importação e termina, sem precisar do worker rodando. O `cargo` também não é um serviço, ele só compila e executa o programa.
+
+O resultado esperado com os fixtures é `total: 6`, `new_documents: 2`, `cancellations: 1`, `ignored: 0` e `failed: 3`. As três falhas são esperadas: `NOT_AUTHORIZED` (nota sem protocolo de autorização), `UNSUPPORTED_TYPE` (CT-e) e `NOT_IMPLEMENTED` (NFS-e nacional, ainda pendente). Rodar de novo dá `duplicated: 3` (as duas notas e o cancelamento) e nenhuma nota nova.
 
 Pela fila, como em produção: sem `--now` o comando só envia o ZIP e cria o job. Deixe o worker rodando em outro terminal (com as mesmas variáveis):
 

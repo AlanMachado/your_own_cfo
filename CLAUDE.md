@@ -74,7 +74,8 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 ## Arquitetura
 
 - `crates/engine` é puro: sem banco, rede, disco, relógio, async ou aleatoriedade. Datas e regras entram como parâmetros.
-- Dependências em um sentido só: binários → crates de infraestrutura (`job-queue`, `nfe-parser`) → `engine`. O `engine` não importa nenhum outro crate do projeto.
+- Dependências em um sentido só: binários → crates de infraestrutura (`db`, `storage`, `job-queue`, `nfe-parser`) → `engine`. Os crates de infraestrutura não dependem uns dos outros; quem junta banco, storage e parser é o binário (`bins/worker`). O `engine` não importa nenhum outro crate do projeto.
+- Lógica do worker fica em `bins/worker/src/lib.rs` e seus módulos; o `main.rs` só trata a linha de comando. Assim os testes em `bins/worker/tests/` usam a mesma lógica. Cada tipo de job roda pela trait `TaskRunner`, que permite testar o laço da fila sem banco.
 - Bibliotecas usam `thiserror`, com um código estável por variante de erro (`fn code()`, em `UPPER_SNAKE_CASE`). `anyhow` só nos binários.
 - Sem `unwrap()` fora de testes. Em testes, prefira `expect("what was expected")`.
 - Sem `unsafe` (proibido no workspace).
