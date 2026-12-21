@@ -8,12 +8,12 @@
 use std::io::{Cursor, Write};
 
 use bytes::Bytes;
-use db::PgPool;
 use db::companies::Company;
 use db::imports::BatchCounters;
-use storage::{BlobStore, S3Config};
-use uuid::Uuid;
 use worker::safe_zip::ZipLimits;
+
+mod common;
+use common::{Env, env, new_company};
 use worker::tasks::import;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -23,37 +23,6 @@ const ISSUER_CNPJ: &str = "12345678000199";
 /// A company that appears in no fixture.
 const UNRELATED_CNPJ: &str = "11111111000191";
 const NFE55_KEY: &str = "23270112345678000199550010000000011000000010";
-
-struct Env {
-    pool: PgPool,
-    store: BlobStore,
-}
-
-async fn env() -> Option<Env> {
-    let required = std::env::var("REQUIRE_INTEGRATION_TESTS").is_ok_and(|v| v == "1");
-    let (Ok(url), Ok(endpoint)) = (
-        std::env::var("TEST_DATABASE_URL"),
-        std::env::var("TEST_S3_ENDPOINT"),
-    ) else {
-        assert!(
-            !required,
-            "TEST_DATABASE_URL and TEST_S3_ENDPOINT are required"
-        );
-        eprintln!("skipping: TEST_DATABASE_URL / TEST_S3_ENDPOINT not set");
-        return None;
-    };
-    let pool = db::connect(&url).await.expect("connect to Postgres");
-    db::migrate(&pool).await.expect("apply migrations");
-    let config = S3Config {
-        bucket: std::env::var("TEST_S3_BUCKET").unwrap_or_else(|_| "your-own-cfo".into()),
-        endpoint: Some(endpoint),
-        region: "us-east-1".into(),
-        access_key: std::env::var("TEST_S3_ACCESS_KEY").unwrap_or_else(|_| "cfo-dev-access".into()),
-        secret_key: std::env::var("TEST_S3_SECRET_KEY").unwrap_or_else(|_| "cfo-dev-secret".into()),
-    };
-    let store = BlobStore::s3(&config).expect("S3 config");
-    Some(Env { pool, store })
-}
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = format!("{}/../../fixtures/xml/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -69,16 +38,6 @@ fn build_zip(files: &[(&str, Vec<u8>)]) -> Bytes {
         writer.write_all(content).expect("write");
     }
     Bytes::from(writer.finish().expect("finish").into_inner())
-}
-
-async fn new_company(env: &Env, cnpj: &str) -> Company {
-    let office =
-        db::companies::find_or_create_office(&env.pool, &format!("Test office {}", Uuid::new_v4()))
-            .await
-            .expect("office");
-    db::companies::upsert_company(&env.pool, office, cnpj, "Test company", "I")
-        .await
-        .expect("company")
 }
 
 /// Uploads the ZIP as a new batch, imports it and returns the final counters and status.
