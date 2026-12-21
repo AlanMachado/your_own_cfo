@@ -236,7 +236,7 @@ async fn process_file(
                 xml_key: key,
                 xml_sha256: sha,
                 keep_until: keep_until(doc.issued_at.date_naive()),
-                import_batch_id: batch_id,
+                import_batch_id: Some(batch_id),
             };
             let installments: Vec<NewInstallment> = doc
                 .installments
@@ -266,7 +266,7 @@ async fn process_file(
                 xml_key: key,
                 xml_sha256: sha,
                 keep_until: keep_until(event.at.date_naive()),
-                import_batch_id: batch_id,
+                import_batch_id: Some(batch_id),
             };
             if db::documents::insert_cancellation(conn, &new).await? {
                 counters.cancellations += 1;

@@ -1,5 +1,6 @@
 //! Execution of each job kind.
 
+pub mod comparison;
 pub mod import;
 
 use anyhow::{Context, bail};
@@ -37,7 +38,13 @@ impl TaskRunner for Tasks {
                 .await?;
                 Ok(())
             }
-            JobKind::Recalculation => bail!("recalculation not implemented yet"),
+            JobKind::Recalculation => {
+                let payload: comparison::RecalculationPayload =
+                    serde_json::from_value(job.payload.clone())
+                        .context("invalid recalculation payload")?;
+                comparison::run(&self.pool, &payload).await?;
+                Ok(())
+            }
             JobKind::Report => bail!("report not implemented yet"),
             JobKind::Purge => bail!("purge not implemented yet"),
         }
