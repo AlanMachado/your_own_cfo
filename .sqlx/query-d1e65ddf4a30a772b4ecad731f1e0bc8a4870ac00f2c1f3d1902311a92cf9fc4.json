@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO company (office_id, cnpj, legal_name, annex)\n           VALUES ($1, $2, $3, $4)\n           ON CONFLICT (office_id, cnpj)\n           DO UPDATE SET legal_name = EXCLUDED.legal_name, annex = EXCLUDED.annex\n           RETURNING id, office_id, cnpj, legal_name, annex, default_due_days",
+  "query": "SELECT id, office_id, cnpj, legal_name, annex, rbt12, default_due_days FROM company WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -60,6 +60,17 @@
       },
       {
         "ordinal": 5,
+        "name": "rbt12",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "rbt12"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
         "name": "default_due_days",
         "type_info": "Int2",
         "origin": {
@@ -72,10 +83,7 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Bpchar",
-        "Text",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -84,8 +92,9 @@
       false,
       false,
       false,
+      true,
       false
     ]
   },
-  "hash": "3c1b6ed74077f5765870f03d5fb343d6f51756b18eb901a074e3a0d4afacb44f"
+  "hash": "d1e65ddf4a30a772b4ecad731f1e0bc8a4870ac00f2c1f3d1902311a92cf9fc4"
 }

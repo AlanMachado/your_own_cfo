@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM simples_bracket WHERE rule_set_version = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b8649b57b54129e6d0aef32b51ea585e6a2344ee9afb3e1c3b3306812dc8dda5"
+}

@@ -1,0 +1,102 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT direction, total, cbs, ibs, issuer_crt, recipient_tax_id, recipient_kind\n             FROM fiscal_document\n            WHERE company_id = $1 AND NOT cancelled AND issued_at >= $2 AND issued_at < $3\n            ORDER BY issued_at, access_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "direction",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "direction"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "cbs",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "cbs"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ibs",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "ibs"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "issuer_crt",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "issuer_crt"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "recipient_tax_id",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "recipient_tax_id"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "recipient_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "recipient_kind"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "086426689daa00ed12da510ebcaa42e4a9d3c73cf94e8e1667de869d0348249c"
+}

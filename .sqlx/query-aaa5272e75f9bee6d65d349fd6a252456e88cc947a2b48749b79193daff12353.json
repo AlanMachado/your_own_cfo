@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT annex, number, rbt12_limit, nominal_rate, deduction, cbs_share, ibs_share\n             FROM simples_bracket\n            WHERE rule_set_version = $1\n            ORDER BY annex, number",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "annex",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "annex"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "number",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rbt12_limit",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "rbt12_limit"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "nominal_rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "nominal_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "deduction",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "deduction"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "cbs_share",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "cbs_share"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "ibs_share",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "ibs_share"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "aaa5272e75f9bee6d65d349fd6a252456e88cc947a2b48749b79193daff12353"
+}

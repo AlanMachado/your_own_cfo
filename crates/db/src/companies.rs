@@ -10,6 +10,8 @@ pub struct Company {
     pub cnpj: String,
     pub legal_name: String,
     pub annex: String,
+    /// RBT12 typed by the accountant; `None` = computed from the invoices.
+    pub rbt12: Option<rust_decimal::Decimal>,
     /// Due date for invoices without installments (e.g. NFS-e), in days after issue.
     pub default_due_days: i16,
 }
@@ -44,7 +46,7 @@ pub async fn upsert_company(
            VALUES ($1, $2, $3, $4)
            ON CONFLICT (office_id, cnpj)
            DO UPDATE SET legal_name = EXCLUDED.legal_name, annex = EXCLUDED.annex
-           RETURNING id, office_id, cnpj, legal_name, annex, default_due_days"#,
+           RETURNING id, office_id, cnpj, legal_name, annex, rbt12, default_due_days"#,
         office_id,
         cnpj,
         legal_name,
@@ -57,7 +59,7 @@ pub async fn upsert_company(
 pub async fn get_company(pool: &PgPool, id: Uuid) -> Result<Company, DbError> {
     sqlx::query_as!(
         Company,
-        "SELECT id, office_id, cnpj, legal_name, annex, default_due_days FROM company WHERE id = $1",
+        "SELECT id, office_id, cnpj, legal_name, annex, rbt12, default_due_days FROM company WHERE id = $1",
         id
     )
     .fetch_optional(pool)
@@ -66,4 +68,38 @@ pub async fn get_company(pool: &PgPool, id: Uuid) -> Result<Company, DbError> {
         entity: "company",
         id,
     })
+}
+
+/// Sets (or clears, with `None`) the RBT12 typed by the accountant.
+pub async fn set_rbt12(
+    pool: &PgPool,
+    company_id: Uuid,
+    rbt12: Option<rust_decimal::Decimal>,
+) -> Result<(), DbError> {
+    let source = rbt12.map(|_| "entered");
+    sqlx::query!(
+        "UPDATE company SET rbt12 = $2, rbt12_source = $3 WHERE id = $1",
+        company_id,
+        rbt12,
+        source
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn find_company(
+    pool: &PgPool,
+    office_id: Uuid,
+    cnpj: &str,
+) -> Result<Option<Company>, DbError> {
+    Ok(sqlx::query_as!(
+        Company,
+        r#"SELECT id, office_id, cnpj, legal_name, annex, rbt12, default_due_days
+             FROM company WHERE office_id = $1 AND cnpj = $2"#,
+        office_id,
+        cnpj
+    )
+    .fetch_optional(pool)
+    .await?)
 }

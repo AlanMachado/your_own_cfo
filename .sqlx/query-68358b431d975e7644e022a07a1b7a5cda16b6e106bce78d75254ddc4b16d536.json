@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO customer_classification (company_id, customer_cnpj, regime)\n           VALUES ($1, $2, $3)\n           ON CONFLICT (company_id, customer_cnpj)\n           DO UPDATE SET regime = EXCLUDED.regime, updated_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bpchar",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "68358b431d975e7644e022a07a1b7a5cda16b6e106bce78d75254ddc4b16d536"
+}

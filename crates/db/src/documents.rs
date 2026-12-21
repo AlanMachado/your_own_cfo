@@ -28,7 +28,8 @@ pub struct NewDocument {
     pub xml_key: String,
     pub xml_sha256: String,
     pub keep_until: NaiveDate,
-    pub import_batch_id: Uuid,
+    /// `None` for documents that did not come from an import (tests, manual entry).
+    pub import_batch_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +47,7 @@ pub struct NewCancellation {
     pub xml_key: String,
     pub xml_sha256: String,
     pub keep_until: NaiveDate,
-    pub import_batch_id: Uuid,
+    pub import_batch_id: Option<Uuid>,
 }
 
 /// Inserts the document and its installments. Returns `false` when the document already

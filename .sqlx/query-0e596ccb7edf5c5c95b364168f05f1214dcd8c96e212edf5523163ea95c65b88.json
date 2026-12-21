@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE company SET rbt12 = $2, rbt12_source = $3 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Numeric",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0e596ccb7edf5c5c95b364168f05f1214dcd8c96e212edf5523163ea95c65b88"
+}

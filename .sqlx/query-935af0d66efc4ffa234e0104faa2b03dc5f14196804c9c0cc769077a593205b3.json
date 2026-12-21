@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(sum(total), 0) AS \"total!\", count(*) AS \"count!\"\n             FROM fiscal_document\n            WHERE company_id = $1 AND direction = 'outbound' AND NOT cancelled\n              AND issued_at >= $2 AND issued_at < $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Numeric",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "935af0d66efc4ffa234e0104faa2b03dc5f14196804c9c0cc769077a593205b3"
+}
