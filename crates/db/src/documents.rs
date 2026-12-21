@@ -14,17 +14,24 @@ pub struct NewDocument {
     pub direction: &'static str,
     /// `nfe55`, `nfce65` or `nfse_national`.
     pub doc_type: &'static str,
+    /// `normal`, `complementary`, `adjustment`, `return`, `credit_note` or `debit_note`.
+    pub purpose: &'static str,
     pub issued_at: DateTime<FixedOffset>,
     pub issuer_cnpj: String,
     pub issuer_crt: Option<i16>,
+    pub issuer_ibs_cbs_regime: Option<i16>,
     pub recipient_tax_id: Option<String>,
     /// `cpf` or `cnpj`.
     pub recipient_kind: Option<&'static str>,
     pub total: Decimal,
+    pub revenue: Decimal,
     pub icms: Decimal,
     pub iss: Decimal,
     pub cbs: Decimal,
     pub ibs: Decimal,
+    pub simples_cbs: Decimal,
+    pub simples_ibs: Decimal,
+    pub cfops: Vec<String>,
     pub xml_key: String,
     pub xml_sha256: String,
     pub keep_until: NaiveDate,
@@ -64,8 +71,10 @@ pub async fn insert_document(
         r#"INSERT INTO fiscal_document
              (company_id, access_key, direction, doc_type, issued_at, issuer_cnpj, issuer_crt,
               recipient_tax_id, recipient_kind, total, icms, iss, cbs, ibs,
-              xml_key, xml_sha256, keep_until, import_batch_id, cancelled)
+              xml_key, xml_sha256, keep_until, import_batch_id,
+              purpose, revenue, issuer_ibs_cbs_regime, simples_cbs, simples_ibs, cfops, cancelled)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+                   $21, $22, $23, $24, $25, $26,
                    EXISTS (SELECT 1 FROM cancellation_event
                             WHERE company_id = $19 AND access_key = $20))
            ON CONFLICT (company_id, access_key) DO NOTHING"#,
@@ -88,7 +97,13 @@ pub async fn insert_document(
         doc.keep_until,
         doc.import_batch_id,
         doc.company_id,
-        doc.access_key
+        doc.access_key,
+        doc.purpose,
+        doc.revenue,
+        doc.issuer_ibs_cbs_regime,
+        doc.simples_cbs,
+        doc.simples_ibs,
+        &doc.cfops
     )
     .execute(&mut *conn)
     .await?

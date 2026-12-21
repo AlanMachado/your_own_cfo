@@ -12,10 +12,16 @@ use crate::DbError;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeriodDocument {
     pub direction: String,
+    pub purpose: String,
     pub total: Decimal,
+    pub revenue: Decimal,
     pub cbs: Decimal,
     pub ibs: Decimal,
+    pub simples_cbs: Decimal,
+    pub simples_ibs: Decimal,
+    pub issuer_cnpj: String,
     pub issuer_crt: Option<i16>,
+    pub issuer_ibs_cbs_regime: Option<i16>,
     pub recipient_tax_id: Option<String>,
     pub recipient_kind: Option<String>,
 }
@@ -29,7 +35,8 @@ pub async fn period_documents(
 ) -> Result<Vec<PeriodDocument>, DbError> {
     Ok(sqlx::query_as!(
         PeriodDocument,
-        r#"SELECT direction, total, cbs, ibs, issuer_crt, recipient_tax_id, recipient_kind
+        r#"SELECT direction, purpose, total, revenue, cbs, ibs, simples_cbs, simples_ibs,
+                  issuer_cnpj, issuer_crt, issuer_ibs_cbs_regime, recipient_tax_id, recipient_kind
              FROM fiscal_document
             WHERE company_id = $1 AND NOT cancelled AND issued_at >= $2 AND issued_at < $3
             ORDER BY issued_at, access_key"#,
@@ -41,18 +48,22 @@ pub async fn period_documents(
     .await?)
 }
 
-/// Sum of non-cancelled sales issued in `[from, to)`, and how many invoices it covers.
-pub async fn sales_total(
+/// Gross revenue issued in `[from, to)`, less the sales returned in the same window, and how
+/// many invoices it covers. Cancelled invoices are left out.
+pub async fn revenue_total(
     pool: &PgPool,
     company_id: Uuid,
     from: DateTime<FixedOffset>,
     to: DateTime<FixedOffset>,
 ) -> Result<(Decimal, i64), DbError> {
     let row = sqlx::query!(
-        r#"SELECT coalesce(sum(total), 0) AS "total!", count(*) AS "count!"
+        r#"SELECT greatest(coalesce(sum(CASE direction WHEN 'outbound' THEN revenue ELSE -revenue END), 0), 0)
+                      AS "total!",
+                  count(*) AS "count!"
              FROM fiscal_document
-            WHERE company_id = $1 AND direction = 'outbound' AND NOT cancelled
-              AND issued_at >= $2 AND issued_at < $3"#,
+            WHERE company_id = $1 AND NOT cancelled AND issued_at >= $2 AND issued_at < $3
+              AND ((direction = 'outbound' AND purpose IN ('normal', 'complementary'))
+                OR (direction = 'inbound' AND purpose = 'return'))"#,
         company_id,
         from,
         to
