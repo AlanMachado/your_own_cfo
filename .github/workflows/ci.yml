@@ -13,13 +13,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.97.0"
+  # sqlx::query! macros use the saved data in .sqlx/ (also set in .cargo/config.toml).
+  SQLX_OFFLINE: "true"
 
 jobs:
   fmt:
     name: Format
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt
       - run: cargo fmt --all --check
 
@@ -27,7 +29,7 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -36,13 +38,13 @@ jobs:
     name: Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
 
-  migrations:
-    name: Migrations
+  integration:
+    name: Integration (Postgres + SeaweedFS)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -57,13 +59,35 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+    env:
+      DATABASE_URL: postgres://cfo:cfo@localhost:5432/cfo
+      TEST_DATABASE_URL: postgres://cfo:cfo@localhost:5432/cfo
+      TEST_S3_ENDPOINT: http://localhost:8333
+      REQUIRE_INTEGRATION_TESTS: "1"
     steps:
-      - uses: actions/checkout@v4
-      - name: Apply migrations in order
-        env:
-          PGPASSWORD: cfo
+      - uses: actions/checkout@v5
+      - name: Start SeaweedFS
         run: |
-          for f in migrations/*.sql; do
-            echo "== $f"
-            psql -h localhost -U cfo -d cfo -v ON_ERROR_STOP=1 -f "$f"
-          done
+          docker run -d --name seaweedfs -p 8333:8333 -p 9333:9333 \
+            -v "$GITHUB_WORKSPACE/dev/seaweedfs:/etc/seaweedfs:ro" \
+            chrislusf/seaweedfs:4.59 \
+            server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json \
+            -master.volumeSizeLimitMB=64
+          docker exec -e WEED=weed -e MASTER=localhost:9333 seaweedfs \
+            timeout 120 sh /etc/seaweedfs/create-bucket.sh
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: sqlx-cli
+      - name: Apply migrations
+        run: cargo sqlx migrate run --source migrations
+      - name: Saved query data matches the schema
+        run: cargo sqlx prepare --workspace --check
+        env:
+          SQLX_OFFLINE: "false"
+      - name: Integration tests
+        run: cargo test --workspace --locked
+      - name: Logs on failure
+        if: failure()
+        run: docker logs seaweedfs | tail -100
