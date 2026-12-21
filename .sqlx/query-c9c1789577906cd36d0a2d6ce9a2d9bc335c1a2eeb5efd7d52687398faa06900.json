@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE import_batch\n            SET status = 'running', total = 0, new_documents = 0, duplicated = 0,\n                cancellations = 0, other_cnpj = 0, ignored = 0, failed = 0,\n                errors = '[]', finished_at = NULL\n          WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c9c1789577906cd36d0a2d6ce9a2d9bc335c1a2eeb5efd7d52687398faa06900"
+}

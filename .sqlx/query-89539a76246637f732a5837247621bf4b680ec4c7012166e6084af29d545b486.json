@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, office_id, cnpj, legal_name, annex, default_due_days FROM company WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "office_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "office_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "cnpj",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "cnpj"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "legal_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "legal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "annex",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "annex"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "default_due_days",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "default_due_days"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "89539a76246637f732a5837247621bf4b680ec4c7012166e6084af29d545b486"
+}

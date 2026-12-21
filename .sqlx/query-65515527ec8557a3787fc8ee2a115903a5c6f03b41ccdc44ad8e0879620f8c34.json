@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO cancellation_event\n           (company_id, access_key, cancelled_at, xml_key, xml_sha256, keep_until, import_batch_id)\n         VALUES ($1, $2, $3, $4, $5, $6, $7)\n         ON CONFLICT (company_id, access_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Timestamptz",
+        "Text",
+        "Bpchar",
+        "Date",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "65515527ec8557a3787fc8ee2a115903a5c6f03b41ccdc44ad8e0879620f8c34"
+}

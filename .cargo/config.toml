@@ -1,0 +1,4 @@
+# Compile the sqlx::query! macros against the saved query data in .sqlx/,
+# so building does not need a database. Regenerating: see CLAUDE.md.
+[env]
+SQLX_OFFLINE = "true"
