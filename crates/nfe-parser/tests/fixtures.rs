@@ -7,6 +7,7 @@ use nfe_parser::{
     Direction, DocumentType, FiscalDocument, OperationType, ParseError, ParsedFile, Purpose, TaxId,
     direction, parse,
 };
+use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -34,7 +35,8 @@ fn parses_authorized_nfe() {
     assert_eq!(d.ibs_cbs_regime, Some(1));
     assert_eq!(d.operation, OperationType::Exit);
     assert_eq!(d.purpose, Purpose::Normal);
-    assert_eq!(d.cfops, ["5102"]);
+    assert_eq!(by_cfop(&d), [("5102", dec!(9938.00))]);
+    assert!(d.cbs_ibs_informed);
     assert_eq!(d.revenue, Money::new(dec!(9938.00)));
     assert_eq!(d.recipient, Some(TaxId::Cnpj("98765432000155".into())));
     assert_eq!(d.total, Money::new(dec!(9938.00)));
@@ -108,15 +110,62 @@ fn entry_issued_by_the_company_is_inbound() {
     assert_eq!(direction(&d, "98765432000155"), Some(Direction::Outbound));
 }
 
+fn by_cfop(d: &FiscalDocument) -> Vec<(&str, Decimal)> {
+    d.revenue_by_cfop
+        .iter()
+        .map(|(cfop, revenue)| (cfop.as_str(), revenue.value()))
+        .collect()
+}
+
 #[test]
-fn collects_distinct_cfops() {
-    let d = edited(&[(
-        "</det>",
-        "</det><det nItem=\"2\"><prod><CFOP>5910</CFOP></prod></det>\
-         <det nItem=\"3\"><prod><CFOP>5102</CFOP></prod></det>",
-    )])
+fn splits_revenue_by_cfop_item_by_item() {
+    // Optional fields are present in some items only: each must stay with its own item.
+    let d = edited(&[
+        (
+            "</det>",
+            "</det>\
+             <det nItem=\"2\"><prod><CFOP>5910</CFOP><vProd>40.00</vProd><vDesc>1.50</vDesc>\
+             <indTot>1</indTot></prod></det>\
+             <det nItem=\"3\"><prod><CFOP>5102</CFOP><vProd>20.00</vProd><vFrete>5.00</vFrete>\
+             <indTot>1</indTot></prod></det>\
+             <det nItem=\"4\"><prod><CFOP>5949</CFOP><vProd>99.00</vProd><indTot>0</indTot>\
+             </prod></det>",
+        ),
+        (
+            "          <vProd>9938.00</vProd>\n          <vNF>",
+            "          <vProd>9998.00</vProd><vFrete>5.00</vFrete><vDesc>1.50</vDesc><vNF>",
+        ),
+    ])
     .expect("parses");
-    assert_eq!(d.cfops, ["5102", "5910"]);
+    assert_eq!(
+        by_cfop(&d),
+        [("5102", dec!(9963.00)), ("5910", dec!(38.50))]
+    );
+    let sum: Money = d.revenue_by_cfop.values().copied().sum();
+    assert_eq!(sum, d.revenue);
+}
+
+#[test]
+fn tells_missing_tax_group_from_zero_tax() {
+    let zero = edited(&[
+        ("<vCBS>1033.55</vCBS>", "<vCBS>0.00</vCBS>"),
+        ("<vIBS>9.94</vIBS>", "<vIBS>0.00</vIBS>"),
+    ])
+    .expect("parses");
+    assert!(zero.cbs_ibs_informed);
+    assert_eq!(zero.cbs, Money::ZERO);
+
+    let old = edited(&[
+        ("IBSCBSTot", "ignored"),
+        (
+            "<vICMS>0.00</vICMS>",
+            "<vICMS>0.00</vICMS><vPIS>16.50</vPIS><vCOFINS>76.00</vCOFINS>",
+        ),
+    ])
+    .expect("parses");
+    assert!(!old.cbs_ibs_informed);
+    assert_eq!(old.pis, Money::new(dec!(16.50)));
+    assert_eq!(old.cofins, Money::new(dec!(76.00)));
 }
 
 #[test]

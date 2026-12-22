@@ -1,5 +1,7 @@
 //! Generic streaming XML reader: stores each element's text by path
 //! (`nfeProc/NFe/infNFe/ide/mod`) plus the `Id` attribute. Namespace prefixes are ignored.
+//! The invoice items (`det`) are the exception: each one keeps its own fields together,
+//! because optional fields would otherwise lose track of the item they belong to.
 //! `quick-xml` resolves neither external entities nor DTDs.
 
 use std::collections::HashMap;
@@ -12,11 +14,15 @@ use crate::error::ParseError;
 /// Maximum accepted nesting depth, to reject malicious XML.
 const MAX_DEPTH: usize = 64;
 
+/// Invoice item element, repeated once per item.
+const ITEM: &str = "det";
+
 #[derive(Debug, Default)]
 pub struct XmlIndex {
     pub root: Option<String>,
     texts: HashMap<String, Vec<String>>,
     ids: HashMap<String, String>,
+    items: Vec<HashMap<String, String>>,
 }
 
 impl XmlIndex {
@@ -31,6 +37,11 @@ impl XmlIndex {
     /// Every text at the path, in document order (e.g. installments).
     pub fn texts(&self, path: &str) -> &[String] {
         self.texts.get(path).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// Texts of each invoice item by path inside it (`prod/CFOP`), in document order.
+    pub fn items(&self) -> &[HashMap<String, String>] {
+        &self.items
     }
 
     /// `Id` attribute of the element at the path.
@@ -73,6 +84,9 @@ pub fn index_xml(xml: &[u8]) -> Result<XmlIndex, ParseError> {
                     index.root = Some(name.clone());
                 }
                 store_id(&mut index, &e, path_of(&stack, &name))?;
+                if name == ITEM {
+                    index.items.push(HashMap::new());
+                }
                 stack.push((name, String::new()));
             }
             Event::Empty(e) => {
@@ -113,7 +127,14 @@ pub fn index_xml(xml: &[u8]) -> Result<XmlIndex, ParseError> {
                     return Err(ParseError::InvalidXml("closing tag without opening".into()));
                 };
                 let text = text.trim();
-                if !text.is_empty() {
+                if text.is_empty() {
+                    continue;
+                }
+                let item_depth = stack.iter().position(|(n, _)| n == ITEM);
+                if let (Some(depth), Some(item)) = (item_depth, index.items.last_mut()) {
+                    item.entry(path_of(&stack[depth + 1..], &name))
+                        .or_insert_with(|| text.to_owned());
+                } else {
                     index
                         .texts
                         .entry(path_of(&stack, &name))

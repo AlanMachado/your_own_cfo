@@ -11,6 +11,7 @@ mod xml_index;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use engine::Money;
 use rust_decimal::Decimal;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
 pub use error::ParseError;
@@ -86,14 +87,18 @@ pub struct FiscalDocument {
     pub revenue: Money,
     pub icms: Money,
     pub iss: Money,
+    pub pis: Money,
+    pub cofins: Money,
     /// CBS and IBS shown under the standard regime (`gIBSCBS`).
     pub cbs: Money,
     pub ibs: Money,
+    /// The invoice has the CBS and IBS totals, even if they are zero.
+    pub cbs_ibs_informed: bool,
     /// CBS and IBS a Simples issuer pays inside the DAS (`gTribSN`).
     pub simples_cbs: Money,
     pub simples_ibs: Money,
-    /// Distinct CFOPs of the items, sorted.
-    pub cfops: Vec<String>,
+    /// `revenue` split by the CFOP of the items.
+    pub revenue_by_cfop: BTreeMap<String, Money>,
     pub installments: Vec<Installment>,
 }
 
@@ -194,10 +199,6 @@ fn parse_nfe(idx: &XmlIndex) -> Result<FiscalDocument, ParseError> {
         + totals("ICMSTot/vOutro", "total/ICMSTot/vOutro")?
         - totals("ICMSTot/vDesc", "total/ICMSTot/vDesc")?;
 
-    let mut cfops = idx.texts(&at("det/prod/CFOP")).to_vec();
-    cfops.sort_unstable();
-    cfops.dedup();
-
     Ok(FiscalDocument {
         doc_type,
         access_key,
@@ -215,13 +216,45 @@ fn parse_nfe(idx: &XmlIndex) -> Result<FiscalDocument, ParseError> {
         revenue,
         icms: optional_money(idx, &at("total/ICMSTot/vICMS"), "total/ICMSTot/vICMS")?,
         iss: optional_money(idx, &at("total/ISSQNtot/vISS"), "total/ISSQNtot/vISS")?,
+        pis: totals("ICMSTot/vPIS", "total/ICMSTot/vPIS")?,
+        cofins: totals("ICMSTot/vCOFINS", "total/ICMSTot/vCOFINS")?,
         cbs: optional_money(idx, &at("total/IBSCBSTot/gCBS/vCBS"), "IBSCBSTot/gCBS/vCBS")?,
         ibs: optional_money(idx, &at("total/IBSCBSTot/gIBS/vIBS"), "IBSCBSTot/gIBS/vIBS")?,
         simples_cbs: totals("IBSCBSTot/gTribSN/vCBSSN", "IBSCBSTot/gTribSN/vCBSSN")?,
         simples_ibs: totals("IBSCBSTot/gTribSN/vIBSSN", "IBSCBSTot/gTribSN/vIBSSN")?,
-        cfops,
+        cbs_ibs_informed: idx.text(&at("total/IBSCBSTot/vBCIBSCBS")).is_some()
+            || idx.text(&at("total/IBSCBSTot/gCBS/vCBS")).is_some(),
+        revenue_by_cfop: revenue_by_cfop(idx.items())?,
         installments: installments(idx, &at("cobr/dup"))?,
     })
+}
+
+/// Same formula as the document's revenue, item by item. Items that do not add to the
+/// invoice total (`indTot` = 0) are left out, as they are from the document's totals.
+fn revenue_by_cfop(
+    items: &[HashMap<String, String>],
+) -> Result<BTreeMap<String, Money>, ParseError> {
+    let mut by_cfop: BTreeMap<String, Money> = BTreeMap::new();
+    for item in items {
+        if item.get("prod/indTot").is_some_and(|v| v == "0") {
+            continue;
+        }
+        let cfop = item
+            .get("prod/CFOP")
+            .ok_or(ParseError::MissingField("det/prod/CFOP"))?;
+        let amount = |path: &str, name| {
+            item.get(path)
+                .map_or(Ok(Money::ZERO), |value| money(value, name))
+        };
+        let revenue = amount("prod/vProd", "det/prod/vProd")?
+            + amount("prod/vFrete", "det/prod/vFrete")?
+            + amount("prod/vSeg", "det/prod/vSeg")?
+            + amount("prod/vOutro", "det/prod/vOutro")?
+            - amount("prod/vDesc", "det/prod/vDesc")?;
+        let total = by_cfop.entry(cfop.clone()).or_default();
+        *total = *total + revenue;
+    }
+    Ok(by_cfop)
 }
 
 fn parse_event(idx: &XmlIndex) -> Result<ParsedFile, ParseError> {
