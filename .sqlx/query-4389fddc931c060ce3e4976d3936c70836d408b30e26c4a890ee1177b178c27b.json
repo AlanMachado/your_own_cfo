@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rule_set\n               (version, effective_from, effective_to, cbs_rate, ibs_rate, legal_source, validated,\n                test_rates)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n           ON CONFLICT (version) DO UPDATE SET\n               effective_from = EXCLUDED.effective_from, effective_to = EXCLUDED.effective_to,\n               cbs_rate = EXCLUDED.cbs_rate, ibs_rate = EXCLUDED.ibs_rate,\n               legal_source = EXCLUDED.legal_source, validated = EXCLUDED.validated,\n               test_rates = EXCLUDED.test_rates",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Date",
+        "Date",
+        "Numeric",
+        "Numeric",
+        "Text",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4389fddc931c060ce3e4976d3936c70836d408b30e26c4a890ee1177b178c27b"
+}

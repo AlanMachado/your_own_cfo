@@ -9,6 +9,7 @@ pub mod comparison;
 pub mod documents;
 pub mod imports;
 pub mod rules;
+pub mod settings;
 
 use sqlx::postgres::PgPoolOptions;
 use thiserror::Error;

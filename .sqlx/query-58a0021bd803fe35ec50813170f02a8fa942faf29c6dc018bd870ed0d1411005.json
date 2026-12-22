@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT direction, purpose, total, revenue, cbs, ibs, simples_cbs, simples_ibs,\n                  issuer_cnpj, issuer_crt, issuer_ibs_cbs_regime, recipient_tax_id, recipient_kind\n             FROM fiscal_document\n            WHERE company_id = $1 AND NOT cancelled AND issued_at >= $2 AND issued_at < $3\n            ORDER BY issued_at, access_key",
+  "query": "SELECT issued_at, direction, purpose, total, revenue, cbs, ibs, simples_cbs, simples_ibs,\n                  icms, pis, cofins, cbs_ibs_informed,\n                  issuer_cnpj, issuer_crt, issuer_ibs_cbs_regime, recipient_tax_id, recipient_kind,\n                  ARRAY(SELECT c.cfop FROM fiscal_document_cfop c\n                         WHERE c.company_id = d.company_id AND c.access_key = d.access_key\n                         ORDER BY c.cfop) AS \"cfops!: Vec<String>\",\n                  ARRAY(SELECT c.revenue FROM fiscal_document_cfop c\n                         WHERE c.company_id = d.company_id AND c.access_key = d.access_key\n                         ORDER BY c.cfop) AS \"cfop_revenues!: Vec<Decimal>\"\n             FROM fiscal_document d\n            WHERE company_id = $1 AND NOT cancelled AND issued_at >= $2 AND issued_at < $3\n            ORDER BY issued_at, access_key",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "issued_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "issued_at"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "direction",
         "type_info": "Text",
         "origin": {
@@ -15,7 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "purpose",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "total",
         "type_info": "Numeric",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "revenue",
         "type_info": "Numeric",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "cbs",
         "type_info": "Numeric",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "ibs",
         "type_info": "Numeric",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "simples_cbs",
         "type_info": "Numeric",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "simples_ibs",
         "type_info": "Numeric",
         "origin": {
@@ -92,7 +103,51 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
+        "name": "icms",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "icms"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "pis",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "pis"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "cofins",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "cofins"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "cbs_ibs_informed",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "cbs_ibs_informed"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "issuer_cnpj",
         "type_info": "Bpchar",
         "origin": {
@@ -103,7 +158,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 14,
         "name": "issuer_crt",
         "type_info": "Int2",
         "origin": {
@@ -114,7 +169,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 15,
         "name": "issuer_ibs_cbs_regime",
         "type_info": "Int2",
         "origin": {
@@ -125,7 +180,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 16,
         "name": "recipient_tax_id",
         "type_info": "Varchar",
         "origin": {
@@ -136,7 +191,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 17,
         "name": "recipient_kind",
         "type_info": "Text",
         "origin": {
@@ -145,6 +200,18 @@
             "name": "recipient_kind"
           }
         }
+      },
+      {
+        "ordinal": 18,
+        "name": "cfops!: Vec<String>",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 19,
+        "name": "cfop_revenues!: Vec<Decimal>",
+        "type_info": "NumericArray",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -164,11 +231,18 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
+      false,
+      false,
       true,
       true,
       true,
-      true
+      true,
+      null,
+      null
     ]
   },
-  "hash": "4544cf686ef40e01f8ad17eee7da3c7ab738fb8a33f82b37e68e50c81026edd5"
+  "hash": "58a0021bd803fe35ec50813170f02a8fa942faf29c6dc018bd870ed0d1411005"
 }

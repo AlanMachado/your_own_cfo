@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO fiscal_document\n             (company_id, access_key, direction, doc_type, issued_at, issuer_cnpj, issuer_crt,\n              recipient_tax_id, recipient_kind, total, icms, iss, cbs, ibs,\n              xml_key, xml_sha256, keep_until, import_batch_id,\n              purpose, revenue, issuer_ibs_cbs_regime, simples_cbs, simples_ibs,\n              pis, cofins, cbs_ibs_informed, cancelled)\n           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,\n                   $21, $22, $23, $24, $25, $26, $27, $28,\n                   EXISTS (SELECT 1 FROM cancellation_event\n                            WHERE company_id = $19 AND access_key = $20))\n           ON CONFLICT (company_id, access_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Bpchar",
+        "Int2",
+        "Varchar",
+        "Text",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Text",
+        "Bpchar",
+        "Date",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Numeric",
+        "Int2",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "418d8848469ccdf298f89f79e699a27f703734c7426b6de981158a35ac2774b1"
+}
