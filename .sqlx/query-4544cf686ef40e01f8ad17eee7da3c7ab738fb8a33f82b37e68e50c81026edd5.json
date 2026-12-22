@@ -1,0 +1,174 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT direction, purpose, total, revenue, cbs, ibs, simples_cbs, simples_ibs,\n                  issuer_cnpj, issuer_crt, issuer_ibs_cbs_regime, recipient_tax_id, recipient_kind\n             FROM fiscal_document\n            WHERE company_id = $1 AND NOT cancelled AND issued_at >= $2 AND issued_at < $3\n            ORDER BY issued_at, access_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "direction",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "direction"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "purpose",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "purpose"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "total",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "total"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "revenue",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "revenue"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "cbs",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "cbs"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "ibs",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "ibs"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "simples_cbs",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "simples_cbs"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "simples_ibs",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "simples_ibs"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "issuer_cnpj",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "issuer_cnpj"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "issuer_crt",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "issuer_crt"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "issuer_ibs_cbs_regime",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "issuer_ibs_cbs_regime"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "recipient_tax_id",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "recipient_tax_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "recipient_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "fiscal_document",
+            "name": "recipient_kind"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "4544cf686ef40e01f8ad17eee7da3c7ab738fb8a33f82b37e68e50c81026edd5"
+}

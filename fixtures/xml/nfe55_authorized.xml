@@ -10,19 +10,28 @@
         <nNF>1</nNF>
         <dhEmi>2027-01-15T10:30:00-03:00</dhEmi>
         <tpNF>1</tpNF>
+        <finNFe>1</finNFe>
       </ide>
       <emit>
         <CNPJ>12345678000199</CNPJ>
         <xNome>Example Store &amp; Co LTDA</xNome>
         <CRT>1</CRT>
+        <tpRegimeIBSCBS>1</tpRegimeIBSCBS>
       </emit>
       <dest>
         <CNPJ>98765432000155</CNPJ>
         <xNome>Example Customer SA</xNome>
       </dest>
+      <det nItem="1">
+        <prod>
+          <CFOP>5102</CFOP>
+          <vProd>9938.00</vProd>
+        </prod>
+      </det>
       <total>
         <ICMSTot>
           <vICMS>0.00</vICMS>
+          <vProd>9938.00</vProd>
           <vNF>9938.00</vNF>
         </ICMSTot>
         <IBSCBSTot>

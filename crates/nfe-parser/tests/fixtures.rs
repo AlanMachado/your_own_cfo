@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use engine::Money;
 use nfe_parser::{
-    Direction, DocumentType, FiscalDocument, ParseError, ParsedFile, TaxId, direction, parse,
+    Direction, DocumentType, FiscalDocument, OperationType, ParseError, ParsedFile, Purpose, TaxId,
+    direction, parse,
 };
 use rust_decimal_macros::dec;
 
@@ -30,7 +31,11 @@ fn parses_authorized_nfe() {
     assert_eq!(d.issued_at.to_rfc3339(), "2027-01-15T10:30:00-03:00");
     assert_eq!(d.issuer_cnpj, "12345678000199");
     assert_eq!(d.issuer_crt, Some(1));
-    assert!(!d.issuer_in_standard_regime());
+    assert_eq!(d.ibs_cbs_regime, Some(1));
+    assert_eq!(d.operation, OperationType::Exit);
+    assert_eq!(d.purpose, Purpose::Normal);
+    assert_eq!(d.cfops, ["5102"]);
+    assert_eq!(d.revenue, Money::new(dec!(9938.00)));
     assert_eq!(d.recipient, Some(TaxId::Cnpj("98765432000155".into())));
     assert_eq!(d.total, Money::new(dec!(9938.00)));
     assert_eq!(d.cbs, Money::new(dec!(1033.55)));
@@ -57,6 +62,67 @@ fn parses_nfce_without_recipient() {
     assert_eq!(d.total, Money::new(dec!(150.00)));
     assert_eq!(d.cbs, Money::ZERO);
     assert!(d.installments.is_empty());
+    // Pure Simples issuer: CBS and IBS inside the DAS, none under the standard regime.
+    assert_eq!(d.ibs_cbs_regime, None);
+    assert_eq!(d.simples_cbs, Money::new(dec!(0.92)));
+    assert_eq!(d.simples_ibs, Money::new(dec!(0.01)));
+}
+
+/// The authorized NF-e with some text replaced.
+fn edited(replacements: &[(&str, &str)]) -> Result<FiscalDocument, ParseError> {
+    let mut xml = String::from_utf8(fixture("nfe55_authorized.xml")).expect("utf-8");
+    for (from, to) in replacements {
+        assert!(xml.contains(from), "fixture has {from}");
+        xml = xml.replace(from, to);
+    }
+    parse(xml.as_bytes()).map(|file| match file {
+        ParsedFile::Document(d) => *d,
+        other => panic!("expected a document, got {other:?}"),
+    })
+}
+
+#[test]
+fn revenue_leaves_out_icms_st_and_ipi() {
+    let d = edited(&[
+        (
+            "<vICMS>0.00</vICMS>",
+            "<vICMS>0.00</vICMS><vST>200.00</vST><vFrete>50.00</vFrete><vSeg>10.00</vSeg>\
+             <vDesc>38.00</vDesc><vIPI>100.00</vIPI><vOutro>5.00</vOutro>",
+        ),
+        ("<vNF>9938.00</vNF>", "<vNF>10265.00</vNF>"),
+    ])
+    .expect("parses");
+    assert_eq!(d.revenue, Money::new(dec!(9965.00)));
+    assert_eq!(d.total, Money::new(dec!(10265.00)));
+}
+
+#[test]
+fn entry_issued_by_the_company_is_inbound() {
+    let d = edited(&[
+        ("<tpNF>1</tpNF>", "<tpNF>0</tpNF>"),
+        ("<finNFe>1</finNFe>", "<finNFe>4</finNFe>"),
+    ])
+    .expect("parses");
+    assert_eq!(d.purpose, Purpose::Return);
+    assert_eq!(direction(&d, "12345678000199"), Some(Direction::Inbound));
+    assert_eq!(direction(&d, "98765432000155"), Some(Direction::Outbound));
+}
+
+#[test]
+fn collects_distinct_cfops() {
+    let d = edited(&[(
+        "</det>",
+        "</det><det nItem=\"2\"><prod><CFOP>5910</CFOP></prod></det>\
+         <det nItem=\"3\"><prod><CFOP>5102</CFOP></prod></det>",
+    )])
+    .expect("parses");
+    assert_eq!(d.cfops, ["5102", "5910"]);
+}
+
+#[test]
+fn unknown_purpose_is_rejected() {
+    let error = edited(&[("<finNFe>1</finNFe>", "<finNFe>9</finNFe>")]).expect_err("rejected");
+    assert_eq!(error.code(), "INVALID_FIELD");
 }
 
 #[test]

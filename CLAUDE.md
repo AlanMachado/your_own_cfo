@@ -44,6 +44,18 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Nota de outra empresa (CNPJ não participa) | `other_cnpj` |
 | Arquivo ignorado (não é XML) | `ignored` |
 | Armazenamento de arquivos | `BlobStore` |
+| Conjunto de regras legais (vigência) | `RuleSet`, `rule_set` |
+| Classificação de cliente (regular / Simples) | `customer_classification` (`standard` / `simples`) |
+| Cálculo guardado | `calculation` |
+| Agregação das notas do período | `aggregate`, `Aggregation`, `AggregationSummary` |
+| Venda / compra / comprador | `Sale` / `Purchase` / `Buyer` |
+| Finalidade da nota (`finNFe`) / direção declarada (`tpNF`) | `Purpose` / `OperationType` |
+| Receita da nota (sem IPI e ICMS-ST) | `revenue` |
+| Opção de regime do emitente (`tpRegimeIBSCBS`) | `ibs_cbs_regime` |
+| CBS e IBS devidos dentro do DAS (`gTribSN`) | `simples_cbs`, `simples_ibs` |
+| Notas do período / devoluções | `PeriodInvoices` / `sale_returns`, `purchase_returns` |
+| Origem do RBT12 (digitado / calculado) | `Rbt12Source::Entered` / `Rbt12Source::Computed` |
+| Semestre | `semester_of` |
 
 Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e acrescente-o a esta tabela no mesmo PR.
 
@@ -70,6 +82,9 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - Decimais trafegam em JSON como string, nunca como número.
 - Regras legais (alíquotas, faixas, partilha) são **dados** com vigência e fonte legal, carregados de fora. Nenhuma alíquota fica escrita no código, exceto em testes.
 - Todo cálculo registra os passos no `Trace` citando a `RN-xx` aplicada.
+- Regras legais entram por arquivo JSON (`worker load-rules`) e ficam em `rule_set` com `validated`. Só o contador marca um conjunto como validado. O arquivo em `dev/rules/` é de desenvolvimento e continua `"validated": false`. Dois conjuntos não podem valer nas mesmas datas (`RULE_SET_OVERLAP`).
+- A agregação das notas é pura e fica no `engine` (`aggregate`); o worker só carrega os dados e grava o resultado.
+- O crédito de uma compra segue o regime do **fornecedor** (RN-05), lido dos campos da nota, não só do CRT. O `vNF` não inclui a CBS e o IBS cobrados por fora: nunca os subtraia dele.
 
 ## Arquitetura
 
@@ -93,7 +108,7 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - Toda regra de negócio tem teste. Uma mudança em fórmula vem com o caso que a justifica.
 - `crates/engine/tests/reference_case.rs` precisa bater ao centavo com o documento de requisitos. Não altere os valores esperados sem a validação do contador.
 - Invariantes vão em `proptest` (`crates/engine/tests/properties.rs`).
-- Testes de integração (Postgres + S3) leem `TEST_DATABASE_URL` e `TEST_S3_ENDPOINT` e são pulados sem elas. O CI define `REQUIRE_INTEGRATION_TESTS=1`, que transforma a ausência em falha. Cada teste cria o próprio escritório e a própria empresa, para não depender de ordem nem de dados antigos.
+- Testes de integração (Postgres + S3) leem `TEST_DATABASE_URL` e `TEST_S3_ENDPOINT` e são pulados sem elas. O CI define `REQUIRE_INTEGRATION_TESTS=1`, que transforma a ausência em falha. Cada teste cria o próprio escritório e a própria empresa, para não depender de ordem nem de dados antigos. Testes que precisam de regras usam o conjunto `test-2090`, que vale só em 2090, para não colidir com regras reais ou de desenvolvimento. O preparo comum fica em `bins/worker/tests/common/`.
 - Fixtures de XML em `fixtures/xml/` são **sintéticas**. Nunca faça commit de nota fiscal real, CPF ou CNPJ de verdade (LGPD).
 
 ## Comandos para o usuário

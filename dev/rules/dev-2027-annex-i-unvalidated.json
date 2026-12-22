@@ -1,0 +1,20 @@
+{
+  "version": "dev-2027-annex-i-unvalidated",
+  "effective_from": "2027-01-01",
+  "effective_to": "2027-12-31",
+  "cbs_rate": "0.104",
+  "ibs_rate": "0.001",
+  "legal_source": "DEVELOPMENT ONLY, NOT VALIDATED. CBS 10.4% and IBS 0.1% for 2027 (Fenacon); Annex I bracket 1 with 4% nominal rate and CBS/IBS apportionment of 15.33%/0.17% (CompanyHero). Other annexes and brackets are missing until the accountant checks the LC 123 tables.",
+  "validated": false,
+  "brackets": [
+    {
+      "annex": "I",
+      "number": 1,
+      "rbt12_limit": "180000.00",
+      "nominal_rate": "0.04",
+      "deduction": "0.00",
+      "cbs_share": "0.1533",
+      "ibs_share": "0.0017"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version FROM rule_set\n            WHERE version <> $1\n              AND effective_from <= coalesce($3, 'infinity'::date)\n              AND coalesce(effective_to, 'infinity'::date) >= $2\n            LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6636b63ecc23d806b7841553706c477a77b6862cdba2f4da945d0387a7b3e4b4"
+}

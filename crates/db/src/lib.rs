@@ -5,8 +5,10 @@
 //! `cargo sqlx prepare --workspace` (see CLAUDE.md).
 
 pub mod companies;
+pub mod comparison;
 pub mod documents;
 pub mod imports;
+pub mod rules;
 
 use sqlx::postgres::PgPoolOptions;
 use thiserror::Error;
@@ -24,6 +26,9 @@ pub enum DbError {
 
     #[error("{entity} {id} not found")]
     NotFound { entity: &'static str, id: Uuid },
+
+    #[error("rule set {version} overlaps rule set {other} in force on the same dates")]
+    RuleSetOverlap { version: String, other: String },
 }
 
 impl DbError {
@@ -33,6 +38,7 @@ impl DbError {
             DbError::Database(_) => "DATABASE_ERROR",
             DbError::Migration(_) => "MIGRATION_ERROR",
             DbError::NotFound { .. } => "NOT_FOUND",
+            DbError::RuleSetOverlap { .. } => "RULE_SET_OVERLAP",
         }
     }
 }

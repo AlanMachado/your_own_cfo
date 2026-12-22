@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT customer_cnpj AS \"customer_cnpj!\", regime FROM customer_classification\n            WHERE company_id = $1 ORDER BY customer_cnpj",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "customer_cnpj!",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "customer_classification",
+            "name": "customer_cnpj"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "regime",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "customer_classification",
+            "name": "regime"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "cdfab30d0b01e9e6d1a8d1cd7d6a4e7b651591d6904e5c180be9f0af3ede652c"
+}

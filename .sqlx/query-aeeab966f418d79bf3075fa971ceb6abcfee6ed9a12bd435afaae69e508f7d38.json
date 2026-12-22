@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version, effective_from, effective_to, cbs_rate, ibs_rate, legal_source, validated\n             FROM rule_set\n            WHERE effective_from <= $1 AND (effective_to IS NULL OR effective_to >= $1)\n            ORDER BY effective_from DESC\n            LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "effective_from",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "effective_from"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "effective_to",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "effective_to"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "cbs_rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "cbs_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "ibs_rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "ibs_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "legal_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "legal_source"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "validated",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "validated"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "aeeab966f418d79bf3075fa971ceb6abcfee6ed9a12bd435afaae69e508f7d38"
+}
