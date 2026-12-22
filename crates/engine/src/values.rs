@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::iter::Sum;
+use std::num::NonZeroU32;
 use std::ops::{Add, Mul, Neg, Sub};
 
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -60,6 +61,16 @@ impl Money {
             return None;
         }
         Fraction::new(self.0 / total.0).ok()
+    }
+
+    /// `amount × to ÷ from`: the same tax at another rate. `None` when `from` is zero.
+    pub fn at_rate(self, from: TaxRate, to: TaxRate) -> Option<Self> {
+        (self.0 * to.0).checked_div(from.0).map(Money)
+    }
+
+    /// `amount × numerator ÷ denominator`, for proportions of time.
+    pub fn prorated(self, numerator: u32, denominator: NonZeroU32) -> Self {
+        Money(self.0 * Decimal::from(numerator) / Decimal::from(denominator.get()))
     }
 
     /// Error if the amount is negative; used to validate inputs.
@@ -138,6 +149,8 @@ impl fmt::Display for Money {
 pub struct TaxRate(Decimal);
 
 impl TaxRate {
+    pub const ZERO: TaxRate = TaxRate(Decimal::ZERO);
+
     pub fn new(value: Decimal) -> Result<Self, CalcError> {
         if value < Decimal::ZERO || value > Decimal::ONE {
             return Err(CalcError::RateOutOfRange(value));

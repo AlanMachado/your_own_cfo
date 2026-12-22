@@ -8,18 +8,25 @@ pub mod aggregation;
 pub mod comparison;
 pub mod error;
 pub mod rules;
+pub mod settings;
 pub mod simples;
 pub mod trace;
 pub mod values;
 
 pub use aggregation::{
-    Aggregation, AggregationSummary, Buyer, PeriodInvoices, Purchase, Sale, aggregate,
+    Aggregation, AggregationSummary, Buyer, CompanyProfile, PeriodInvoices, Purchase, Sale,
+    aggregate,
 };
 pub use comparison::{
-    Comparison, ComparisonInput, Confidence, RegimeResult, Scenario, SimplesRegime, compare,
+    Comparison, ComparisonInput, Confidence, PeriodLength, RecommendationReason, RegimeResult,
+    Scenario, SimplesRegime, compare,
 };
 pub use error::CalcError;
-pub use rules::{Annex, Apportionment, Rules, SimplesBracket};
+pub use rules::{Annex, Apportionment, CbsIbsRates, Rules, SimplesBracket};
+pub use settings::{
+    HybridBase, ResolvedSettings, SaleCfop, SaleCfops, SettingSource, SettingSources, Settings,
+    SettingsOverride, TestPeriodCredit,
+};
 pub use simples::{EffectiveRate, effective_rate};
 pub use trace::CalcStep;
 pub use values::{Fraction, Money, TaxRate};

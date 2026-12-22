@@ -3,7 +3,7 @@
 mod common;
 
 use common::{brl, reference_input, rules_2027};
-use engine::{Annex, Fraction, Money, compare, effective_rate};
+use engine::{Annex, Fraction, Money, Settings, compare, effective_rate};
 use proptest::prelude::*;
 use rust_decimal::Decimal;
 
@@ -38,12 +38,12 @@ proptest! {
     ) {
         let rules = rules_2027();
         let mut input = reference_input(sales, Decimal::ZERO);
-        let before = compare(&input, &rules).expect("computes");
+        let before = compare(&input, &rules, &Settings::default()).expect("computes");
         // Same amount paid, but a larger part of it becomes credit.
         input.cbs_ibs_credits = input.cbs_ibs_credits + brl(extra);
         input.purchases_with_credit = input.purchases_with_credit - brl(extra);
         prop_assume!(!input.purchases_with_credit.is_negative());
-        let after = compare(&input, &rules).expect("computes");
+        let after = compare(&input, &rules, &Settings::default()).expect("computes");
         prop_assert!(after.results[2].net_result >= before.results[2].net_result);
         prop_assert!(after.results[3].net_result >= before.results[3].net_result);
     }
@@ -51,7 +51,7 @@ proptest! {
     #[test]
     fn regimes_tie_at_the_break_even_point(sales in cents()) {
         let rules = rules_2027();
-        let c = compare(&reference_input(sales, Decimal::ZERO), &rules).expect("computes");
+        let c = compare(&reference_input(sales, Decimal::ZERO), &rules, &Settings::default()).expect("computes");
         // s* = 0 means "the hybrid always pays off": there is no tie point to check.
         if let Some(s) = c.break_even.filter(|s| *s > Fraction::ZERO) {
             let hybrid_fc = c.results[2].net_result;
@@ -64,7 +64,7 @@ proptest! {
 
     #[test]
     fn b2b_share_matches_sales(individuals in cents(), companies in cents()) {
-        let c = compare(&reference_input(individuals, companies), &rules_2027()).expect("computes");
+        let c = compare(&reference_input(individuals, companies), &rules_2027(), &Settings::default()).expect("computes");
         let expected = Fraction::new(companies / (individuals + companies)).expect("fraction");
         prop_assert_eq!(c.b2b_share, expected);
     }
