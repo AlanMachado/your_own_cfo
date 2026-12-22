@@ -2,18 +2,22 @@
 //! stores the result with its inputs and rule version (RN-13).
 
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 
 use anyhow::{Context, anyhow, bail};
 use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate};
 use db::PgPool;
-use db::rules::RuleSet;
+use db::rules::{RuleSet, TestRates};
 use engine::{
-    Aggregation, Annex, Apportionment, Buyer, Comparison, Fraction, Money, PeriodInvoices,
-    Purchase, Rules, Sale, SimplesBracket, TaxRate, aggregate, compare,
+    Aggregation, Annex, Apportionment, Buyer, CbsIbsRates, CompanyProfile, Comparison, Fraction,
+    Money, PeriodInvoices, PeriodLength, Purchase, ResolvedSettings, Rules, Sale, SimplesBracket,
+    TaxRate, aggregate, compare,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 use uuid::Uuid;
+
+use crate::settings;
 
 /// Brazil has had no daylight saving time since 2019; every period boundary is local midnight.
 const BRASILIA_OFFSET_SECONDS: i32 = -3 * 3600;
@@ -24,6 +28,10 @@ pub struct RecalculationPayload {
     pub company_id: Uuid,
     pub period_from: NaiveDate,
     pub period_to: NaiveDate,
+    /// Date whose rules apply, when it is not the period's: the day the option takes effect,
+    /// to decide a coming semester from past invoices. `None` = the first day of the period.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules_on: Option<NaiveDate>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,9 +48,14 @@ pub enum Rbt12Source {
 pub struct StoredInput {
     pub period_from: NaiveDate,
     pub period_to: NaiveDate,
+    /// Date whose rules were applied.
+    pub rules_on: NaiveDate,
     pub rbt12_source: Rbt12Source,
-    /// Sales invoices behind a computed RBT12.
-    pub rbt12_invoices: Option<i64>,
+    /// Invoices behind a computed RBT12.
+    pub rbt12_invoices: Option<u32>,
+    /// The accountant's settings when the calculation ran, and where each one came from.
+    /// Changing them later does not affect this calculation.
+    pub settings: ResolvedSettings,
     pub aggregation: Aggregation,
 }
 
@@ -87,6 +100,33 @@ fn rbt12_window(period_from: NaiveDate) -> anyhow::Result<(NaiveDate, NaiveDate)
     window().ok_or_else(|| anyhow!("invalid date {period_from}"))
 }
 
+/// The 12 months that end with the period: the best estimate of the RBT12 when past invoices
+/// are used to decide a later semester, whose own window is not complete yet.
+fn projected_rbt12_window(period_to: NaiveDate) -> anyhow::Result<(NaiveDate, NaiveDate)> {
+    let window = || {
+        let start = period_to.succ_opt()?.checked_sub_months(Months::new(12))?;
+        Some((start, period_to))
+    };
+    window().ok_or_else(|| anyhow!("invalid date {period_to}"))
+}
+
+/// Whole calendar months when the period is made of them; days otherwise.
+fn period_length(from: NaiveDate, to: NaiveDate) -> anyhow::Result<PeriodLength> {
+    let end = to.succ_opt().ok_or_else(|| anyhow!("invalid date {to}"))?;
+    let count = |n: i64| {
+        u32::try_from(n)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| anyhow!("period from {from} to {to} is empty"))
+    };
+    if from.day() == 1 && end.day() == 1 {
+        let months = |d: NaiveDate| i64::from(d.year()) * 12 + i64::from(d.month());
+        Ok(PeriodLength::Months(count(months(end) - months(from))?))
+    } else {
+        Ok(PeriodLength::Days(count((end - from).num_days())?))
+    }
+}
+
 /// Converts a stored rule set into engine rules, validating every rate and share.
 pub fn to_engine_rules(set: &RuleSet) -> anyhow::Result<Rules> {
     let mut brackets = Vec::with_capacity(set.brackets.len());
@@ -106,6 +146,7 @@ pub fn to_engine_rules(set: &RuleSet) -> anyhow::Result<Rules> {
             apportionment: Apportionment {
                 cbs: Fraction::new(b.cbs_share)?,
                 ibs: Fraction::new(b.ibs_share)?,
+                icms_iss: b.icms_iss_share.map(Fraction::new).transpose()?,
             },
         });
     }
@@ -121,19 +162,41 @@ pub fn to_engine_rules(set: &RuleSet) -> anyhow::Result<Rules> {
 /// Reads a rules file, checks that the engine accepts it and saves it.
 pub async fn load_rules(pool: &PgPool, json: &str) -> anyhow::Result<RuleSet> {
     let set: RuleSet = serde_json::from_str(json).context("invalid rules file")?;
-    if set.brackets.is_empty() {
+    if set.brackets.is_empty() && !set.test_rates {
         bail!("rule set {} has no brackets", set.version);
+    }
+    if set.test_rates && !set.brackets.is_empty() {
+        bail!(
+            "rule set {} has test rates only, so it cannot have brackets",
+            set.version
+        );
     }
     to_engine_rules(&set).with_context(|| format!("rule set {}", set.version))?;
     db::rules::save_rule_set(pool, &set).await?;
     Ok(set)
 }
 
+/// The CBS and IBS rates being tested on `date`; `None` when the taxes were being collected.
+fn test_rates_on(periods: &[TestRates], date: NaiveDate) -> anyhow::Result<Option<CbsIbsRates>> {
+    periods
+        .iter()
+        .find(|p| p.effective_from <= date && p.effective_to.is_none_or(|end| date <= end))
+        .map(|p| {
+            Ok(CbsIbsRates {
+                cbs: TaxRate::new(p.cbs_rate)?,
+                ibs: TaxRate::new(p.ibs_rate)?,
+            })
+        })
+        .transpose()
+}
+
 /// Splits the period's invoices into sales, purchases and returns for the engine.
 pub fn split_documents(
     documents: &[db::comparison::PeriodDocument],
     company_cnpj: &str,
-) -> PeriodInvoices {
+    test_periods: &[TestRates],
+) -> anyhow::Result<PeriodInvoices> {
+    let brasilia = FixedOffset::east_opt(BRASILIA_OFFSET_SECONDS).ok_or(anyhow!("offset"))?;
     let mut invoices = PeriodInvoices::default();
     for d in documents {
         let issued_by_company = d.issuer_cnpj.trim() == company_cnpj;
@@ -151,7 +214,19 @@ pub fn split_documents(
                     cnpj: d.issuer_cnpj.trim().to_owned(),
                 }
             },
+            // On an invoice issued by the buyer, the CFOP is the buyer's.
+            by_cfop: if issued_by_company {
+                d.cfops
+                    .iter()
+                    .cloned()
+                    .zip(d.cfop_revenues.iter().copied().map(Money::new))
+                    .collect()
+            } else {
+                Vec::new()
+            },
         };
+        let issued_on = d.issued_at.with_timezone(&brasilia).date_naive();
+        let test_rates = test_rates_on(test_periods, issued_on)?;
         // On an entry the company issues itself, the CRT is the company's, not the supplier's.
         let from_supplier = |code: Option<i16>| code.filter(|_| !issued_by_company);
         let purchase = || Purchase {
@@ -162,6 +237,12 @@ pub fn split_documents(
             simples_ibs: Money::new(d.simples_ibs),
             supplier_crt: from_supplier(d.issuer_crt),
             supplier_ibs_cbs_regime: from_supplier(d.issuer_ibs_cbs_regime),
+            test_rates,
+            cbs_ibs_informed: d.cbs_ibs_informed,
+            net_amount: Money::new(d.revenue),
+            icms: Money::new(d.icms),
+            pis: Money::new(d.pis),
+            cofins: Money::new(d.cofins),
         };
         match (d.direction.as_str(), d.purpose.as_str()) {
             ("outbound", "normal" | "complementary") => invoices.sales.push(sale()),
@@ -171,7 +252,7 @@ pub fn split_documents(
             _ => invoices.needs_review_count += 1,
         }
     }
-    invoices
+    Ok(invoices)
 }
 
 /// Runs the comparison for a company and period and stores it.
@@ -183,55 +264,84 @@ pub async fn run(
         company_id,
         period_from,
         period_to,
+        rules_on,
     } = *payload;
     if period_to < period_from {
         bail!("period_to {period_to} is before period_from {period_from}");
+    }
+    let rules_on = rules_on.unwrap_or(period_from);
+    if rules_on < period_from {
+        bail!("rules_on {rules_on} is before period_from {period_from}");
     }
     let company = db::companies::get_company(pool, company_id).await?;
     let annex = Annex::from_code(&company.annex)
         .ok_or_else(|| anyhow!("company has unknown annex {:?}", company.annex))?;
 
-    let set = db::rules::rule_set_on(pool, period_from)
+    let set = db::rules::rule_set_on(pool, rules_on)
         .await?
-        .ok_or_else(|| anyhow!("no rule set in force on {period_from}"))?;
+        .ok_or_else(|| anyhow!("no rule set in force on {rules_on}"))?;
+    if set.test_rates {
+        bail!(
+            "CBS and IBS were only being tested on {rules_on} (rule set {}); to decide a later \
+             semester from these invoices, set rules_on to the day the option takes effect",
+            set.version
+        );
+    }
     let rules = to_engine_rules(&set)?;
     if !set.validated {
         warn!(version = %set.version, "rule set not validated by an accountant");
     }
 
+    let settings = settings::effective(pool, &company).await?;
+    let test_periods = db::rules::test_rates(pool).await?;
+    let load = async |start: NaiveDate, last: NaiveDate| {
+        let (from, to) = period_bounds(start, last)?;
+        let documents = db::comparison::period_documents(pool, company_id, from, to).await?;
+        split_documents(&documents, company.cnpj.trim(), &test_periods)
+    };
+
     let (rbt12, rbt12_source, rbt12_invoices) = match company.rbt12 {
         Some(value) => (Money::new(value), Rbt12Source::Entered, None),
         None => {
-            let (start, last) = rbt12_window(period_from)?;
-            let (from, to) = period_bounds(start, last)?;
-            let (total, count) = db::comparison::revenue_total(pool, company_id, from, to).await?;
-            (Money::new(total), Rbt12Source::Computed, Some(count))
+            let (start, last) = if rules_on > period_to {
+                projected_rbt12_window(period_to)?
+            } else {
+                rbt12_window(period_from)?
+            };
+            let (total, count) = load(start, last)
+                .await?
+                .net_revenue(&settings.values.sale_cfops);
+            (total, Rbt12Source::Computed, Some(count))
         }
     };
-
-    let (from, to) = period_bounds(period_from, period_to)?;
-    let documents = db::comparison::period_documents(pool, company_id, from, to).await?;
-    let invoices = split_documents(&documents, company.cnpj.trim());
+    let invoices = load(period_from, period_to).await?;
 
     let classifications = db::comparison::customer_classifications(pool, company_id).await?;
-    let simples: HashSet<String> = classifications
-        .iter()
-        .filter(|c| c.regime == "simples")
-        .map(|c| c.customer_cnpj.trim().to_owned())
-        .collect();
-    let classified: HashSet<String> = classifications
-        .iter()
-        .map(|c| c.customer_cnpj.trim().to_owned())
-        .collect();
+    let cnpjs = |only_simples: bool| -> HashSet<String> {
+        classifications
+            .iter()
+            .filter(|c| !only_simples || c.regime == "simples")
+            .map(|c| c.customer_cnpj.trim().to_owned())
+            .collect()
+    };
+    let profile = CompanyProfile {
+        annex,
+        rbt12,
+        simples_customers: cnpjs(true),
+        classified_customers: cnpjs(false),
+    };
 
-    let aggregation = aggregate(annex, rbt12, &invoices, &simples, &classified)?;
-    let comparison = compare(&aggregation.input, &rules)?;
+    let period = period_length(period_from, period_to)?;
+    let aggregation = aggregate(&profile, period, &invoices, &rules, &settings.values)?;
+    let comparison = compare(&aggregation.input, &rules, &settings.values)?;
 
     let input = StoredInput {
         period_from,
         period_to,
+        rules_on,
         rbt12_source,
         rbt12_invoices,
+        settings,
         aggregation,
     };
     let calculation_id = db::comparison::save_comparison(
@@ -312,6 +422,43 @@ mod tests {
     }
 
     #[test]
+    fn projection_uses_the_last_twelve_months() {
+        assert_eq!(
+            projected_rbt12_window(date(2027, 2, 28)).expect("window"),
+            (date(2026, 3, 1), date(2027, 2, 28))
+        );
+    }
+
+    #[test]
+    fn period_length_in_months_or_days() {
+        let n = |v| NonZeroU32::new(v).expect("not zero");
+        for (from, to, expected) in [
+            (
+                date(2027, 1, 1),
+                date(2027, 1, 31),
+                PeriodLength::Months(n(1)),
+            ),
+            (
+                date(2026, 3, 1),
+                date(2027, 2, 28),
+                PeriodLength::Months(n(12)),
+            ),
+            (
+                date(2027, 1, 10),
+                date(2027, 1, 19),
+                PeriodLength::Days(n(10)),
+            ),
+            (
+                date(2027, 1, 1),
+                date(2027, 1, 30),
+                PeriodLength::Days(n(30)),
+            ),
+        ] {
+            assert_eq!(period_length(from, to).expect("length"), expected);
+        }
+    }
+
+    #[test]
     fn semester_boundaries() {
         assert_eq!(
             semester_of(date(2027, 3, 15)),
@@ -330,6 +477,23 @@ mod tests {
         let rules = to_engine_rules(&set).expect("valid rules");
         assert!(!set.validated);
         assert_eq!(rules.total_rate().expect("rate").value(), dec!(0.105));
+    }
+
+    #[test]
+    fn dev_test_rates_file_is_accepted() {
+        let json = include_str!("../../../../dev/rules/dev-2026-test-rates.json");
+        let set: RuleSet = serde_json::from_str(json).expect("parses");
+        assert!(set.test_rates && set.brackets.is_empty());
+        to_engine_rules(&set).expect("valid rates");
+        // The two development files must not overlap.
+        let next: RuleSet = serde_json::from_str(include_str!(
+            "../../../../dev/rules/dev-2027-annex-i-unvalidated.json"
+        ))
+        .expect("parses");
+        assert_eq!(
+            set.effective_to.and_then(|d| d.succ_opt()),
+            Some(next.effective_from)
+        );
     }
 
     #[test]
@@ -360,12 +524,26 @@ mod tests {
                     issuer_ibs_cbs_regime: None,
                     recipient_kind: recipient.map(|(kind, _)| kind.into()),
                     recipient_tax_id: recipient.map(|(_, id)| id.into()),
+                    // 23:30 on December 31 in Brasília, already January in UTC.
+                    issued_at: "2027-01-01T02:30:00Z".parse().expect("timestamp"),
+                    icms: dec!(0),
+                    pis: dec!(0),
+                    cofins: dec!(0),
+                    cbs_ibs_informed: true,
+                    cfops: vec!["5102".into()],
+                    cfop_revenues: vec![dec!(10)],
                 }
             };
         let company = Some(("cnpj", COMPANY));
         let other = Some(("cnpj", OTHER));
         let other_buyer = Buyer::Company { cnpj: OTHER.into() };
 
+        let test_2026 = TestRates {
+            effective_from: date(2026, 1, 1),
+            effective_to: Some(date(2026, 12, 31)),
+            cbs_rate: dec!(0.009),
+            ibs_rate: dec!(0.001),
+        };
         let invoices = split_documents(
             &[
                 doc("outbound", "normal", COMPANY, other),
@@ -382,7 +560,9 @@ mod tests {
                 doc("inbound", "adjustment", COMPANY, None),
             ],
             COMPANY,
-        );
+            &[test_2026],
+        )
+        .expect("splits");
 
         let buyers: Vec<&Buyer> = invoices.sales.iter().map(|s| &s.buyer).collect();
         assert_eq!(
@@ -395,6 +575,14 @@ mod tests {
         assert_eq!(invoices.purchases[0].supplier_crt, Some(3));
         assert_eq!(invoices.purchases[0].total, Money::new(dec!(12)));
         assert_eq!(invoices.purchases[1].supplier_crt, None);
+        // The day of issue is Brasília's, so this is still a 2026 invoice.
+        assert!(invoices.purchases[0].test_rates.is_some());
+        // Only invoices issued by the company carry its CFOP.
+        assert_eq!(
+            invoices.sales[0].by_cfop,
+            [("5102".to_owned(), Money::new(dec!(10)))]
+        );
+        assert!(invoices.sale_returns[0].by_cfop.is_empty());
         assert_eq!(invoices.purchase_returns.len(), 1);
         assert_eq!(invoices.needs_review_count, 2);
     }

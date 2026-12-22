@@ -245,7 +245,14 @@ async fn process_file(
                 ibs: doc.ibs.value(),
                 simples_cbs: doc.simples_cbs.value(),
                 simples_ibs: doc.simples_ibs.value(),
-                cfops: doc.cfops.clone(),
+                pis: doc.pis.value(),
+                cofins: doc.cofins.value(),
+                cbs_ibs_informed: doc.cbs_ibs_informed,
+                revenue_by_cfop: doc
+                    .revenue_by_cfop
+                    .iter()
+                    .map(|(cfop, revenue)| (cfop.clone(), revenue.value()))
+                    .collect(),
                 xml_key: key,
                 xml_sha256: sha,
                 keep_until: keep_until(doc.issued_at.date_naive()),

@@ -9,6 +9,7 @@
 //!   without the API.
 //! - `worker dev-classify` and `worker dev-compare`: development shortcuts to classify a
 //!   customer and to run the regime comparison.
+//! - `worker dev-settings`: shows or changes the settings of the dev office or of a company.
 
 use std::path::PathBuf;
 
@@ -17,14 +18,17 @@ use rust_decimal::Decimal;
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use db::PgPool;
+use db::settings::SettingsScope;
+use engine::{HybridBase, Money, SaleCfop, SaleCfops, SettingsOverride, TaxRate, TestPeriodCredit};
 use job_queue::{JobKind, JobQueue, NewJob, PgJobQueue};
 use storage::{BlobStore, S3Config};
 use tokio::sync::watch;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 use worker::safe_zip::ZipLimits;
+use worker::settings;
 use worker::tasks::Tasks;
 use worker::tasks::comparison::{self, RecalculationPayload};
 use worker::tasks::import::{self, ImportPayload};
@@ -93,6 +97,10 @@ enum Command {
         /// Last day of the period, inclusive (YYYY-MM-DD).
         #[arg(long)]
         to: NaiveDate,
+        /// Apply the rules in force on this date instead of the period's, to decide a coming
+        /// semester from past invoices (YYYY-MM-DD).
+        #[arg(long)]
+        rules_on: Option<NaiveDate>,
         /// RBT12 typed by the accountant; without it, computed from the invoices.
         #[arg(long)]
         rbt12: Option<Decimal>,
@@ -100,6 +108,62 @@ enum Command {
         #[arg(long)]
         now: bool,
     },
+    /// Show the settings of the dev office or of a company, or change them.
+    DevSettings(DevSettingsArgs),
+}
+
+#[derive(Args)]
+struct DevSettingsArgs {
+    /// Company CNPJ, digits only. Without it, the office's default for every company.
+    #[arg(long)]
+    cnpj: Option<String>,
+    /// Whether ICMS and ISS leave the hybrid regime's CBS and IBS base.
+    #[arg(long)]
+    hybrid_base: Option<HybridBaseArg>,
+    /// CFOPs that count as sales, separated by comma or space, or `all`.
+    #[arg(long, num_args = 1.., value_delimiter = ',')]
+    sale_cfops: Option<Vec<String>>,
+    /// Credit of purchases issued while CBS and IBS were being tested.
+    #[arg(long)]
+    test_period_credit: Option<TestPeriodCreditArg>,
+    /// Credit estimated for Simples suppliers in the test period, in percent of the invoice
+    /// (`1.5` = 1.5%).
+    #[arg(long)]
+    simples_supplier_credit_percent: Option<Decimal>,
+    /// Smallest yearly gain, in reais, that justifies recommending the hybrid regime.
+    #[arg(long)]
+    minimum_annual_gain: Option<Decimal>,
+    /// Drop the choice made at this level and inherit it again.
+    #[arg(long, num_args = 1.., value_delimiter = ',')]
+    inherit: Vec<SettingArg>,
+    /// Who is making the change. Required to change anything.
+    #[arg(long)]
+    by: Option<String>,
+    /// Why. Required to change anything.
+    #[arg(long)]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum HybridBaseArg {
+    FullAmount,
+    ExcludingIcmsIss,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TestPeriodCreditArg {
+    AsShown,
+    Convert,
+    ConvertAndEstimate,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SettingArg {
+    HybridBase,
+    SaleCfops,
+    TestPeriodCredit,
+    SimplesSupplierCreditPercent,
+    MinimumAnnualGain,
 }
 
 #[tokio::main]
@@ -164,9 +228,21 @@ async fn main() -> anyhow::Result<()> {
             cnpj,
             from,
             to,
+            rules_on,
             rbt12,
             now,
-        } => dev_compare(pool, &cnpj, from, to, rbt12, now).await,
+        } => {
+            let company = dev_company(&pool, &cnpj).await?;
+            db::companies::set_rbt12(&pool, company.id, rbt12).await?;
+            let payload = RecalculationPayload {
+                company_id: company.id,
+                period_from: from,
+                period_to: to,
+                rules_on,
+            };
+            dev_compare(pool, payload, now).await
+        }
+        Command::DevSettings(args) => dev_settings(pool, args).await,
     }
 }
 
@@ -258,22 +334,7 @@ async fn dev_company(pool: &PgPool, cnpj: &str) -> anyhow::Result<db::companies:
         .with_context(|| format!("no dev company with CNPJ {cnpj}; run dev-import first"))
 }
 
-async fn dev_compare(
-    pool: PgPool,
-    cnpj: &str,
-    from: NaiveDate,
-    to: NaiveDate,
-    rbt12: Option<Decimal>,
-    now: bool,
-) -> anyhow::Result<()> {
-    let company = dev_company(&pool, cnpj).await?;
-    db::companies::set_rbt12(&pool, company.id, rbt12).await?;
-    let payload = RecalculationPayload {
-        company_id: company.id,
-        period_from: from,
-        period_to: to,
-    };
-
+async fn dev_compare(pool: PgPool, payload: RecalculationPayload, now: bool) -> anyhow::Result<()> {
     if now {
         let outcome = comparison::run(&pool, &payload).await?;
         if !outcome.rules_validated {
@@ -302,5 +363,103 @@ async fn dev_compare(
         })
         .await?;
     println!("comparison queued as job {job_id}");
+    Ok(())
+}
+
+impl DevSettingsArgs {
+    /// The choices on the command line, checked before anything is written.
+    fn choices(&self) -> anyhow::Result<SettingsOverride> {
+        let sale_cfops = match self.sale_cfops.as_deref() {
+            None => None,
+            Some([only]) if only == "all" => Some(SaleCfops::All),
+            Some(list) => Some(SaleCfops::Only(
+                list.iter()
+                    .map(|cfop| SaleCfop::try_from(cfop.trim().to_owned()))
+                    .collect::<Result<_, _>>()?,
+            )),
+        };
+        Ok(SettingsOverride {
+            hybrid_base: self.hybrid_base.map(|arg| match arg {
+                HybridBaseArg::FullAmount => HybridBase::FullAmount,
+                HybridBaseArg::ExcludingIcmsIss => HybridBase::ExcludingIcmsIss,
+            }),
+            sale_cfops,
+            test_period_credit: self.test_period_credit.map(|arg| match arg {
+                TestPeriodCreditArg::AsShown => TestPeriodCredit::AsShown,
+                TestPeriodCreditArg::Convert => TestPeriodCredit::Convert,
+                TestPeriodCreditArg::ConvertAndEstimate => TestPeriodCredit::ConvertAndEstimate,
+            }),
+            simples_supplier_credit_rate: self
+                .simples_supplier_credit_percent
+                .map(TaxRate::from_percent)
+                .transpose()?,
+            minimum_annual_gain: self.minimum_annual_gain.map(Money::new),
+        })
+    }
+}
+
+async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()> {
+    let company = match &args.cnpj {
+        Some(cnpj) => Some(dev_company(&pool, cnpj).await?),
+        None => None,
+    };
+    let scope = match &company {
+        Some(company) => settings::company_scope(company),
+        None => SettingsScope {
+            office_id: db::companies::find_or_create_office(&pool, DEV_OFFICE).await?,
+            company_id: None,
+        },
+    };
+
+    let choices = args.choices()?;
+    if choices != SettingsOverride::default() || !args.inherit.is_empty() {
+        let (Some(by), Some(reason)) = (&args.by, &args.reason) else {
+            bail!("a change needs --by and --reason");
+        };
+        let changed = settings::change(&pool, scope, by, reason, |current| {
+            for setting in &args.inherit {
+                match setting {
+                    SettingArg::HybridBase => current.hybrid_base = None,
+                    SettingArg::SaleCfops => current.sale_cfops = None,
+                    SettingArg::TestPeriodCredit => current.test_period_credit = None,
+                    SettingArg::SimplesSupplierCreditPercent => {
+                        current.simples_supplier_credit_rate = None;
+                    }
+                    SettingArg::MinimumAnnualGain => current.minimum_annual_gain = None,
+                }
+            }
+            current.merge(choices);
+        })
+        .await?;
+        println!(
+            "{}",
+            if changed.is_some() {
+                "settings changed"
+            } else {
+                "nothing to change"
+            }
+        );
+    }
+
+    let history: Vec<_> = settings::history(&pool, scope)
+        .await?
+        .into_iter()
+        .map(|change| {
+            serde_json::json!({
+                "at": change.created_at,
+                "by": change.changed_by,
+                "reason": change.reason,
+                "settings": change.settings,
+            })
+        })
+        .collect();
+    let mut shown = serde_json::json!({
+        "chosen_here": settings::chosen(&pool, scope).await?,
+        "history": history,
+    });
+    if let Some(company) = &company {
+        shown["effective"] = serde_json::to_value(settings::effective(&pool, company).await?)?;
+    }
+    println!("{}", serde_json::to_string_pretty(&shown)?);
     Ok(())
 }
