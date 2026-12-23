@@ -6,6 +6,7 @@
 
 pub mod companies;
 pub mod comparison;
+pub mod decisions;
 pub mod documents;
 pub mod imports;
 pub mod rules;
