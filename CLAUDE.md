@@ -23,6 +23,10 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Alíquota nominal / parcela a deduzir | `nominal_rate` / `deduction` |
 | Partilha do DAS | `Apportionment` |
 | Regras legais, vigência | `Rules`, `effective_from` |
+| Validação das regras (quem, quando) | `validated`, `validated_by`, `validated_on` |
+| Versão que substitui outra | `--replaces`, `replaced_by` |
+| Teto do ISS dentro do DAS | `IssCap`, `iss_cap`, `iss_capped` |
+| Sublimite de receita | `revenue_sublimit` |
 | Simples puro / híbrido | `SimplesRegime::Pure` / `SimplesRegime::Hybrid` |
 | Regime regular | standard regime (`B2bStandardRegime`, `sales_to_standard_regime`) |
 | Consumidor final | `Scenario::FinalConsumer` |
@@ -94,7 +98,8 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - Decimais trafegam em JSON como string, nunca como número.
 - Regras legais (alíquotas, faixas, partilha) são **dados** com vigência e fonte legal, carregados de fora. Nenhuma alíquota fica escrita no código, exceto em testes.
 - Todo cálculo registra os passos no `Trace` citando a `RN-xx` aplicada.
-- Regras legais entram por arquivo JSON (`worker load-rules`) e ficam em `rule_set` com `validated`. Só o contador marca um conjunto como validado. O arquivo em `dev/rules/` é de desenvolvimento e continua `"validated": false`. Dois conjuntos não podem valer nas mesmas datas (`RULE_SET_OVERLAP`).
+- Regras legais entram por arquivo JSON (`worker load-rules`) e ficam em `rule_set` com `validated`. Os arquivos reais ficam em `rules/`, um por versão; `dev/rules/` é só para desenvolvimento. O `legal_source` aparece para o contador, então fica em português nos arquivos de `rules/`. Dois conjuntos não podem valer nas mesmas datas (`RULE_SET_OVERLAP`).
+- **Só o contador valida um conjunto.** Um arquivo nunca se declara validado: a validação entra com `worker validate-rules`, com o nome dele e a data do documento assinado. Depois disso, o conteúdo não muda (`RULE_SET_LOCKED`). Correção ou mudança de lei é uma versão nova, carregada com `--replaces`. Ao mudar um arquivo de `rules/`, mantenha os testes de `bins/worker/tests/rules_2027.rs` passando.
 - **Lei × configuração:** alíquota, faixa, partilha e datas são lei e ficam em `rule_set`, iguais para todos. Interpretação e critério de negócio são configuração (`crates/engine/src/settings.rs`), escolhida pelo contador por escritório ou por empresa. Nunca deixe o contador digitar uma alíquota legal, nem fixe no código uma interpretação em aberto.
 - Configuração nova é sempre uma opção fechada, com padrão do sistema, teste para cada opção e o campo em `Settings`, `SettingsOverride` e `SettingSources`. A tabela `settings_change` só recebe inserções. O cálculo guarda as configurações usadas.
 - **O sistema recomenda, o contador decide** (RN-16). Alertas nunca impedem uma decisão. A tabela `regime_decision` também só recebe inserções, e cada decisão aponta para o cálculo em que se baseou.
