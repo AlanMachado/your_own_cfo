@@ -37,6 +37,7 @@ use worker::settings;
 use worker::tasks::Tasks;
 use worker::tasks::comparison::{self, RecalculationPayload};
 use worker::tasks::import::{self, ImportPayload};
+use worker::tasks::report;
 
 /// Attempts before a job ends up with status `failed`.
 const MAX_ATTEMPTS: i16 = 5;
@@ -131,6 +132,18 @@ enum Command {
     DevSettings(DevSettingsArgs),
     /// Record the regime the accountant chose for a semester, or list the decisions.
     DevDecide(DevDecideArgs),
+    /// Generate the PDF report of a comparison, right away.
+    DevReport {
+        /// Company CNPJ, digits only.
+        #[arg(long)]
+        cnpj: String,
+        /// Comparison to report; without it, the company's latest one.
+        #[arg(long)]
+        calculation: Option<Uuid>,
+        /// Also save the PDF in this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Args)]
@@ -184,6 +197,9 @@ struct DevSettingsArgs {
     /// year. Below it the confidence is low, because invoices are probably missing.
     #[arg(long)]
     minimum_sales_coverage_percent: Option<Decimal>,
+    /// RBT12, in reais, from which to warn that the revenue sublimit is near.
+    #[arg(long)]
+    sublimit_alert_from: Option<Decimal>,
     /// Drop the choice made at this level and inherit it again.
     #[arg(long, num_args = 1.., value_delimiter = ',')]
     inherit: Vec<SettingArg>,
@@ -197,9 +213,6 @@ struct DevSettingsArgs {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum HybridBaseArg {
-    /// RBT12, in reais, from which to warn that the revenue sublimit is near.
-    #[arg(long)]
-    sublimit_alert_from: Option<Decimal>,
     FullAmount,
     ExcludingIcmsIss,
 }
@@ -219,6 +232,7 @@ enum SettingArg {
     SimplesSupplierCreditPercent,
     MinimumAnnualGain,
     MinimumSalesCoveragePercent,
+    SublimitAlertFrom,
 }
 
 #[tokio::main]
@@ -232,7 +246,6 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let url = std::env::var("DATABASE_URL").context("set DATABASE_URL")?;
     let pool = db::connect(&url).await.context("connect to Postgres")?;
-    SublimitAlertFrom,
     db::migrate(&pool).await.context("apply migrations")?;
 
     match cli.command.unwrap_or(Command::Run) {
@@ -309,6 +322,11 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::DevSettings(args) => dev_settings(pool, args).await,
         Command::DevDecide(args) => dev_decide(pool, args).await,
+        Command::DevReport {
+            cnpj,
+            calculation,
+            out,
+        } => dev_report(pool, &cnpj, calculation, out).await,
     }
 }
 
@@ -432,17 +450,46 @@ async fn dev_compare(pool: PgPool, payload: RecalculationPayload, now: bool) -> 
     Ok(())
 }
 
+async fn dev_report(
+    pool: PgPool,
+    cnpj: &str,
+    calculation: Option<Uuid>,
+    out: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let company = dev_company(&pool, cnpj).await?;
+    let calculation_id = match calculation {
+        Some(id) => id,
+        None => latest_comparison_id(&pool, company.id).await?,
+    };
+    let store = BlobStore::s3(&S3Config::from_env()?)?;
+    let stored = report::run(&pool, &store, calculation_id).await?;
+    println!("report stored as {}", stored.key);
+    let link = store
+        .presigned_get_url(&stored.key, report::LINK_TTL)
+        .await?;
+    println!("link, valid for 24 hours: {link}");
+    if let Some(path) = out {
+        tokio::fs::write(&path, &stored.pdf)
+            .await
+            .with_context(|| format!("write {}", path.display()))?;
+        println!("saved in {}", path.display());
+    }
+    Ok(())
+}
+
+async fn latest_comparison_id(pool: &PgPool, company_id: Uuid) -> anyhow::Result<Uuid> {
+    Ok(db::comparison::latest_comparison(pool, company_id)
+        .await?
+        .context("the company has no comparison; run dev-compare first")?
+        .id)
+}
+
 async fn dev_decide(pool: PgPool, args: DevDecideArgs) -> anyhow::Result<()> {
     let company = dev_company(&pool, &args.cnpj).await?;
     if let (Some(regime), Some(by), Some(reason)) = (args.regime, &args.by, &args.reason) {
         let calculation_id = match args.calculation {
             Some(id) => id,
-            None => {
-                db::comparison::latest_comparison(&pool, company.id)
-                    .await?
-                    .context("no comparison to decide on; run dev-compare first")?
-                    .id
-            }
+            None => latest_comparison_id(&pool, company.id).await?,
         };
         let regime = match regime {
             RegimeArg::Pure => SimplesRegime::Pure,
@@ -488,6 +535,7 @@ impl DevSettingsArgs {
                 .minimum_sales_coverage_percent
                 .map(Fraction::from_percent)
                 .transpose()?,
+            sublimit_alert_from: self.sublimit_alert_from.map(Money::new),
         })
     }
 }
@@ -523,6 +571,7 @@ async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()>
                     SettingArg::MinimumSalesCoveragePercent => {
                         current.minimum_sales_coverage = None;
                     }
+                    SettingArg::SublimitAlertFrom => current.sublimit_alert_from = None,
                 }
             }
             current.merge(choices);
@@ -535,7 +584,6 @@ async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()>
             } else {
                 "nothing to change"
             }
-            sublimit_alert_from: self.sublimit_alert_from.map(Money::new),
         );
     }
 
@@ -561,4 +609,3 @@ async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()>
     println!("{}", serde_json::to_string_pretty(&shown)?);
     Ok(())
 }
-                    SettingArg::SublimitAlertFrom => current.sublimit_alert_from = None,

@@ -9,6 +9,7 @@ pub mod comparison;
 pub mod decisions;
 pub mod documents;
 pub mod imports;
+pub mod reports;
 pub mod rules;
 pub mod settings;
 

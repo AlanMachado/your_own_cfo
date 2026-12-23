@@ -1,0 +1,515 @@
+//! The report's texts. Everything here is read by accountants and their clients, so it is in
+//! Portuguese and uses the Brazilian formats; the template receives finished strings.
+
+use chrono::{Datelike, NaiveDate};
+use engine::{
+    ComparisonWarning, Confidence, ConfidenceReason, Fraction, HybridBase, Money, Rbt12Source,
+    RecommendationReason, RegimeResult, SaleCfops, Scenario, SettingSource, SimplesRegime,
+    TestPeriodCredit,
+};
+use serde::Serialize;
+
+use crate::ComparisonReport;
+
+#[derive(Debug, Serialize)]
+pub struct View {
+    title: String,
+    /// `[year, month, day]`, for the PDF metadata.
+    date: [i32; 3],
+    office: String,
+    company: String,
+    cnpj: String,
+    semester: String,
+    /// Shown before anything else: what can make the whole comparison wrong for this company.
+    alerts: Vec<String>,
+    recommendation: String,
+    recommendation_detail: String,
+    decision: Option<DecisionView>,
+    confidence: &'static str,
+    /// What keeps the confidence from being high.
+    cautions: Vec<&'static str>,
+    pure_result: String,
+    hybrid_result: String,
+    difference: String,
+    annual_difference: String,
+    scale: ScaleView,
+    scenario_rows: Vec<[String; 4]>,
+    scenario_note: String,
+    assumptions: Vec<[String; 2]>,
+    criteria: Vec<[String; 3]>,
+    rules: String,
+    footer: String,
+}
+
+#[derive(Debug, Serialize)]
+struct DecisionView {
+    regime: &'static str,
+    /// The accountant chose the other regime.
+    against_recommendation: bool,
+    who: String,
+    reason: String,
+}
+
+/// The line from 0% to 100% of sales to companies, with today's share and the break-even point.
+#[derive(Debug, Serialize)]
+struct ScaleView {
+    text: String,
+    share_label: String,
+    /// Position in percent, as text so that no binary floating point is involved here.
+    share: String,
+    break_even_label: Option<String>,
+    break_even: Option<String>,
+}
+
+fn regime_name(regime: SimplesRegime) -> &'static str {
+    match regime {
+        SimplesRegime::Pure => "Simples puro",
+        SimplesRegime::Hybrid => "Simples híbrido",
+    }
+}
+
+fn day(date: NaiveDate) -> String {
+    date.format("%d/%m/%Y").to_string()
+}
+
+/// `12345678000199` → `12.345.678/0001-99`. Anything with another length is shown as it is.
+fn cnpj(raw: &str) -> String {
+    let c: Vec<char> = raw.trim().chars().collect();
+    if c.len() != 14 {
+        return raw.trim().to_owned();
+    }
+    let part = |from: usize, to: usize| c[from..to].iter().collect::<String>();
+    format!(
+        "{}.{}.{}/{}-{}",
+        part(0, 2),
+        part(2, 5),
+        part(5, 8),
+        part(8, 12),
+        part(12, 14)
+    )
+}
+
+/// `1240` → `1.240`.
+fn thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(c);
+    }
+    grouped
+}
+
+fn count(n: u32, one: &str, many: &str) -> String {
+    format!("{} {}", thousands(n), if n == 1 { one } else { many })
+}
+
+fn magnitude(value: Money) -> Money {
+    if value.is_negative() { -value } else { value }
+}
+
+/// Position on the scale, `26.35` for 26.35%.
+fn position(share: Fraction) -> String {
+    let percent = share.rounded(4).to_string();
+    percent.trim_end_matches('%').replace(',', ".")
+}
+
+impl View {
+    pub fn new(r: &ComparisonReport<'_>) -> View {
+        let c = r.comparison;
+        let half = if r.semester.0.month() == 1 { 1 } else { 2 };
+        let semester = format!("{half}º semestre de {}", r.semester.0.year());
+        View {
+            title: format!("Simples puro ou híbrido: {}, {semester}", r.company),
+            date: [
+                r.calculated_on.year(),
+                r.calculated_on.month().cast_signed(),
+                r.calculated_on.day().cast_signed(),
+            ],
+            office: r.office.to_owned(),
+            company: r.company.to_owned(),
+            cnpj: cnpj(r.cnpj),
+            semester,
+            alerts: alerts(r),
+            recommendation: regime_name(c.recommendation).to_owned(),
+            recommendation_detail: recommendation_detail(r),
+            decision: r.decision.as_ref().map(|d| DecisionView {
+                regime: regime_name(d.regime),
+                against_recommendation: d.regime != c.recommendation,
+                who: format!("{}, em {}", d.decided_by, day(d.decided_on)),
+                reason: d.reason.to_owned(),
+            }),
+            confidence: match c.confidence {
+                Confidence::High => "alta",
+                Confidence::Medium => "média",
+                Confidence::Low => "baixa",
+            },
+            cautions: c.confidence_reasons.iter().map(caution).collect(),
+            pure_result: c.pure_result.to_string(),
+            hybrid_result: c.hybrid_result.to_string(),
+            difference: c.hybrid_gain().to_string(),
+            annual_difference: c.annual_gain.to_string(),
+            scale: scale(c.b2b_share, c.break_even),
+            scenario_rows: scenario_rows(r),
+            scenario_note: format!(
+                "CBS e IBS por fora já descontam os créditos das compras. Cada coluna do híbrido \
+                 supõe que todas as vendas foram para aquele tipo de cliente; o resultado do \
+                 período usa a divisão real, com {} para empresas do regime regular.",
+                c.b2b_share
+            ),
+            assumptions: assumptions(r),
+            criteria: criteria(r),
+            rules: rules(r),
+            footer: format!(
+                "Cálculo {}, de {}. Motor {}.",
+                r.calculation_id,
+                day(r.calculated_on),
+                r.engine_version
+            ),
+        }
+    }
+}
+
+fn recommendation_detail(r: &ComparisonReport<'_>) -> String {
+    let gain = r.comparison.annual_gain;
+    match r.comparison.recommendation_reason {
+        RecommendationReason::HybridEarnsMore => format!(
+            "Com as vendas analisadas, o híbrido deixaria {gain} a mais por ano na empresa."
+        ),
+        RecommendationReason::GainBelowMinimum => format!(
+            "O híbrido deixaria {gain} a mais por ano na empresa, menos que o ganho mínimo de {} \
+             definido pelo contador.",
+            r.settings.values.minimum_annual_gain
+        ),
+        RecommendationReason::PureEarnsAtLeastAsMuch if gain.is_zero() => {
+            "Com as vendas analisadas, os dois regimes deixam o mesmo valor na empresa.".to_owned()
+        }
+        RecommendationReason::PureEarnsAtLeastAsMuch => format!(
+            "Com as vendas analisadas, o híbrido deixaria {} a menos por ano na empresa.",
+            magnitude(gain)
+        ),
+    }
+}
+
+fn alerts(r: &ComparisonReport<'_>) -> Vec<String> {
+    let mut alerts = Vec::new();
+    if r.rules.validation.is_none() {
+        alerts.push(
+            "As regras legais usadas neste cálculo ainda não foram validadas por um contador. Não \
+             use este relatório para decidir."
+                .to_owned(),
+        );
+    }
+    for warning in &r.comparison.warnings {
+        alerts.push(match warning {
+            ComparisonWarning::NearSublimit => {
+                let sublimit = r
+                    .rules
+                    .revenue_sublimit
+                    .map(|limit| format!(" de {limit}"))
+                    .unwrap_or_default();
+                format!(
+                    "O faturamento de 12 meses, de {}, está perto do sublimite{sublimit}. Se a \
+                     empresa passar dele, ICMS, ISS e IBS saem do DAS, e esta comparação deixa \
+                     de valer. O contador precisa conferir o caso antes de fechar a opção.",
+                    r.input.rbt12
+                )
+            }
+        });
+    }
+    alerts
+}
+
+fn caution(reason: &ConfidenceReason) -> &'static str {
+    match reason {
+        ConfidenceReason::ShortPeriod => {
+            "As notas cobrem menos de 12 meses, então meses de venda fora do comum pesam mais."
+        }
+        ConfidenceReason::SomeUnclassifiedSales => {
+            "De 10% a 30% das notas de venda são de clientes que o contador ainda não classificou."
+        }
+        ConfidenceReason::ManyUnclassifiedSales => {
+            "Mais de 30% das notas de venda são de clientes que o contador ainda não classificou."
+        }
+        ConfidenceReason::NearBreakEven => {
+            "A divisão das vendas está a menos de 5 pontos do empate entre os dois regimes. Uma \
+             mudança pequena inverte a recomendação."
+        }
+        ConfidenceReason::MissingSales => {
+            "As vendas do período, levadas a um ano, são menores que o esperado para o faturamento \
+             informado. Podem faltar notas."
+        }
+    }
+}
+
+fn scale(share: Fraction, break_even: Option<Fraction>) -> ScaleView {
+    let today = format!("{share} das vendas vão para empresas do regime regular");
+    let text = match break_even {
+        None => format!("{today}. Mesmo vendendo tudo para elas, o híbrido não compensaria."),
+        Some(b) if b == Fraction::ZERO => {
+            format!("{today}. O híbrido compensa com qualquer divisão das vendas.")
+        }
+        Some(b) => format!("{today}. O híbrido passa a compensar acima de {b}."),
+    };
+    let marked = break_even.filter(|b| *b != Fraction::ZERO);
+    ScaleView {
+        text,
+        share_label: format!("Hoje: {share}"),
+        share: position(share),
+        break_even_label: marked.map(|b| format!("Empate: {b}")),
+        break_even: marked.map(position),
+    }
+}
+
+fn scenario_rows(r: &ComparisonReport<'_>) -> Vec<[String; 4]> {
+    let find = |regime, scenario| {
+        r.comparison
+            .results
+            .iter()
+            .find(|x| x.regime == regime && x.scenario == scenario)
+    };
+    let columns = [
+        find(SimplesRegime::Pure, Scenario::FinalConsumer),
+        find(SimplesRegime::Hybrid, Scenario::FinalConsumer),
+        find(SimplesRegime::Hybrid, Scenario::B2bStandardRegime),
+    ];
+    let row = |label: &str, value: fn(&RegimeResult) -> Money| {
+        let cell = |i: usize| columns[i].map(|c| value(c).to_string()).unwrap_or_default();
+        [label.to_owned(), cell(0), cell(1), cell(2)]
+    };
+    let purchases = (r.input.purchases_with_credit
+        + r.input.cbs_ibs_credits
+        + r.input.purchases_without_credit)
+        .to_string();
+    vec![
+        row("Recebido dos clientes", |c| c.received),
+        [
+            "Compras".to_owned(),
+            purchases.clone(),
+            purchases.clone(),
+            purchases,
+        ],
+        row("DAS", |c| c.das),
+        row("CBS e IBS por fora", |c| c.cbs_ibs_payable),
+        row("Fica na empresa", |c| c.net_result),
+        row("Crédito para o cliente", |c| c.credit_passed_on),
+    ]
+}
+
+fn assumptions(r: &ComparisonReport<'_>) -> Vec<[String; 2]> {
+    let s = r.summary;
+    let eff = &r.comparison.effective_rate;
+    let purchases = s.purchases_with_credit_count
+        + s.purchases_with_simples_credit_count
+        + s.purchases_without_credit_count;
+    let mut rows = vec![
+        [
+            "Notas".to_owned(),
+            format!(
+                "De {} a {}: {} ({} a consumidor final, {} a empresas do regime regular, {} a \
+                 empresas do Simples) e {}.",
+                day(r.period.0),
+                day(r.period.1),
+                count(s.sales_count, "venda", "vendas"),
+                thousands(s.sales_to_individuals_count),
+                thousands(s.sales_to_standard_regime_count),
+                thousands(s.sales_to_simples_count),
+                count(purchases, "compra", "compras"),
+            ),
+        ],
+        [
+            "Faturamento de 12 meses".to_owned(),
+            match (r.input.rbt12_source, r.rbt12_invoices) {
+                (Rbt12Source::Computed, Some(n)) => format!(
+                    "{} (RBT12), calculado de {}.",
+                    r.input.rbt12,
+                    count(n, "nota", "notas")
+                ),
+                (Rbt12Source::Computed, None) => {
+                    format!("{} (RBT12), calculado das notas.", r.input.rbt12)
+                }
+                (Rbt12Source::Entered, _) => {
+                    format!("{} (RBT12), informado pelo contador.", r.input.rbt12)
+                }
+            },
+        ],
+        [
+            "Tabela do Simples".to_owned(),
+            format!(
+                "Anexo {}, {}ª faixa, alíquota efetiva de {}{}.",
+                r.input.annex.as_str(),
+                eff.bracket,
+                eff.rate,
+                if eff.iss_capped {
+                    ", com o ISS no teto"
+                } else {
+                    ""
+                }
+            ),
+        ],
+        [
+            "Preços".to_owned(),
+            "Nos dois regimes, o consumidor final paga o mesmo total, e a empresa cliente tem o \
+             mesmo custo depois do crédito. O preço dos fornecedores não muda."
+                .to_owned(),
+        ],
+        [
+            "Semestre".to_owned(),
+            "Vendas e compras seguem o padrão do período analisado.".to_owned(),
+        ],
+    ];
+    if s.assumed_standard_count > 0 {
+        rows.push([
+            "Clientes sem classificação".to_owned(),
+            format!(
+                "{} para CNPJ não classificado {} como regime regular.",
+                count(s.assumed_standard_count, "venda", "vendas"),
+                if s.assumed_standard_count == 1 {
+                    "contou"
+                } else {
+                    "contaram"
+                }
+            ),
+        ]);
+    }
+    if !s.converted_credits.is_zero() || !s.estimated_credits.is_zero() {
+        rows.push([
+            "Créditos das compras".to_owned(),
+            format!(
+                "Do total de {}, {} vêm de notas do período de teste, convertidas às alíquotas em \
+                 vigor, e {} são estimativa.",
+                r.input.cbs_ibs_credits, s.converted_credits, s.estimated_credits
+            ),
+        ]);
+    }
+    if s.standard_suppliers_without_tax_count > 0 {
+        rows.push([
+            "Compras sem destaque".to_owned(),
+            format!(
+                "{} de fornecedor do regime regular sem CBS e IBS na nota, contadas sem crédito.",
+                count(s.standard_suppliers_without_tax_count, "compra", "compras")
+            ),
+        ]);
+    }
+    rows
+}
+
+fn criteria(r: &ComparisonReport<'_>) -> Vec<[String; 3]> {
+    let v = &r.settings.values;
+    let s = &r.settings.sources;
+    let row = |label: &str, value: String, source: SettingSource| {
+        let source = match source {
+            SettingSource::System => "Padrão do sistema",
+            SettingSource::Office => "Escritório",
+            SettingSource::Company => "Empresa",
+        };
+        [label.to_owned(), value, source.to_owned()]
+    };
+    let mut rows = vec![
+        row(
+            "Base da CBS e do IBS no híbrido",
+            match v.hybrid_base {
+                HybridBase::FullAmount => "Valor total da venda",
+                HybridBase::ExcludingIcmsIss => "Valor da venda sem ICMS e ISS",
+            }
+            .to_owned(),
+            s.hybrid_base,
+        ),
+        row(
+            "CFOPs contados como venda",
+            match &v.sale_cfops {
+                SaleCfops::All => "Todos".to_owned(),
+                SaleCfops::Only(list) => {
+                    let list: Vec<_> = list.iter().map(|c| c.as_str()).collect();
+                    list.join(", ")
+                }
+            },
+            s.sale_cfops,
+        ),
+        row(
+            "Crédito de notas do período de teste",
+            match v.test_period_credit {
+                TestPeriodCredit::AsShown => "Como está na nota",
+                TestPeriodCredit::Convert => "Convertido às alíquotas em vigor",
+                TestPeriodCredit::ConvertAndEstimate => "Convertido ou estimado",
+            }
+            .to_owned(),
+            s.test_period_credit,
+        ),
+    ];
+    if v.test_period_credit == TestPeriodCredit::ConvertAndEstimate {
+        rows.push(row(
+            "Crédito estimado de fornecedor do Simples",
+            v.simples_supplier_credit_rate.to_string(),
+            s.simples_supplier_credit_rate,
+        ));
+    }
+    rows.extend([
+        row(
+            "Ganho anual mínimo para indicar o híbrido",
+            v.minimum_annual_gain.to_string(),
+            s.minimum_annual_gain,
+        ),
+        row(
+            "Vendas mínimas sobre o RBT12 informado",
+            v.minimum_sales_coverage.to_string(),
+            s.minimum_sales_coverage,
+        ),
+        row(
+            "Aviso de sublimite a partir de",
+            v.sublimit_alert_from.to_string(),
+            s.sublimit_alert_from,
+        ),
+    ]);
+    rows
+}
+
+fn rules(r: &ComparisonReport<'_>) -> String {
+    let validation = match r.rules.validation {
+        Some((by, on)) => format!("validada por {by} em {}", day(on)),
+        None => "ainda não validada por um contador na data do cálculo".to_owned(),
+    };
+    format!(
+        "Versão {}, {validation}. Fonte: {}",
+        r.rules.version, r.rules.legal_source
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn formats_cnpj_including_the_alphanumeric_one() {
+        assert_eq!(cnpj("12345678000199"), "12.345.678/0001-99");
+        assert_eq!(cnpj("12ABC34501DE35"), "12.ABC.345/01DE-35");
+        assert_eq!(cnpj(" 123 "), "123");
+    }
+
+    #[test]
+    fn counts_agree_in_number_and_group_thousands() {
+        assert_eq!(count(1, "nota", "notas"), "1 nota");
+        assert_eq!(count(0, "nota", "notas"), "0 notas");
+        assert_eq!(count(1_234_567, "nota", "notas"), "1.234.567 notas");
+    }
+
+    #[test]
+    fn scale_covers_the_three_break_even_cases() {
+        let share = |p| Fraction::from_percent(p).expect("fraction");
+        let usual = scale(share(dec!(10)), Some(share(dec!(26.348))));
+        assert_eq!(usual.share, "10");
+        assert_eq!(usual.break_even.as_deref(), Some("26.35"));
+        assert!(usual.text.ends_with("acima de 26,35%."));
+
+        let never = scale(share(dec!(10)), None);
+        assert_eq!(never.break_even, None);
+        assert!(never.text.contains("não compensaria"));
+
+        let always = scale(share(dec!(10)), Some(Fraction::ZERO));
+        assert_eq!(always.break_even, None);
+        assert!(always.text.contains("qualquer divisão"));
+    }
+}

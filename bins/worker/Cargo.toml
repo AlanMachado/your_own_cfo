@@ -19,6 +19,7 @@ tokio = { version = "1.55.0", features = ["full"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 db = { version = "0.1.0", path = "../../crates/db" }
+report = { version = "0.1.0", path = "../../crates/report" }
 storage = { version = "0.1.0", path = "../../crates/storage" }
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 flate2 = "1.1.11"
