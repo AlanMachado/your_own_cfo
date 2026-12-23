@@ -63,6 +63,8 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | CFOPs que contam como venda | `SaleCfops`, `SaleCfop` |
 | Período de teste da CBS e do IBS (alíquotas, crédito) | `test_rates`, `TestPeriodCredit` |
 | Ganho anual / ganho mínimo | `annual_gain` / `minimum_annual_gain` |
+| Confiança / motivos que a limitam | `Confidence` / `ConfidenceReason`, `confidence_reasons` |
+| Cobertura mínima das vendas sobre o RBT12 digitado | `minimum_sales_coverage` |
 | Dia em que a opção passa a valer | `rules_on` |
 
 Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e acrescente-o a esta tabela no mesmo PR.

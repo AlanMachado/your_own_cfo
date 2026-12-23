@@ -67,7 +67,17 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
    - notas de ajuste, de crédito e de débito: ficam de fora e aparecem em `needs_review_count`.
 
    O valor da venda é produtos + serviços + frete + seguro + outras despesas − descontos, sem IPI nem ICMS-ST.
-5. A confiança (RN-10) conta como classificadas as vendas a pessoa física e a clientes que o contador marcou. Um CNPJ que ficou no padrão conta como suposição.
+5. A confiança (RN-10) só é alta quando nada a limita. Os motivos ficam em `confidence_reasons`, e vale o limite mais baixo:
+
+   | Motivo | Quando | Confiança máxima |
+   | --- | --- | --- |
+   | `ShortPeriod` | menos de 12 meses de notas | média |
+   | `SomeUnclassifiedSales` | de 70% a 90% das vendas classificadas | média |
+   | `ManyUnclassifiedSales` | menos de 70% das vendas classificadas | baixa |
+   | `NearBreakEven` | `s` a menos de 5 pontos do ponto de equilíbrio | baixa |
+   | `MissingSales` | vendas do período, levadas a um ano, abaixo do mínimo esperado para o RBT12 digitado | baixa |
+
+   Contam como classificadas as vendas a pessoa física e a clientes que o contador marcou. Um CNPJ que ficou no padrão conta como suposição. O `MissingSales` não se aplica ao RBT12 calculado, que vem das mesmas notas. A confiança não muda os valores nem a recomendação.
 6. O cálculo fica guardado em `calculation`, com as entradas, as configurações usadas, a versão das regras, se elas foram validadas e a versão do motor (RN-13).
 
 ### O que o contador configura
@@ -81,12 +91,13 @@ A lei é igual para todos e fica em `rule_set`. O que é interpretação ou crit
 | `test_period_credit`: crédito das compras emitidas no período de teste da CBS e do IBS | `as_shown` (valor da nota), `convert` (converte para as alíquotas em vigor), `convert_and_estimate` (converte e estima as notas que não informam) | `convert` |
 | `simples_supplier_credit_rate`: crédito estimado do fornecedor do Simples no período de teste | percentual sobre a nota; só vale com `convert_and_estimate` | 0% |
 | `minimum_annual_gain`: ganho anual mínimo para recomendar o híbrido (RN-15) | valor em reais | R$ 0,00 |
+| `minimum_sales_coverage`: parte do RBT12 digitado que as vendas do período, levadas a um ano, precisam alcançar (RN-10) | percentual; 0% desliga a verificação | 70% |
 
 - Toda mudança registra quem fez, quando e por quê. As versões antigas ficam em `settings_change`.
 - Cada cálculo guarda as configurações que usou e de onde veio cada uma. Mudar depois não altera os cálculos antigos.
 - O resultado mostra quanto do crédito foi convertido, quanto foi estimado e a receita excluída por CFOP.
 
-Limitações atuais: devoluções não passam pelo filtro de CFOP; empresas com menos de 14 meses, o sublimite de R$ 3,6 milhões e o teto de 5% do ISS ainda não são tratados.
+Limitações atuais: devoluções não passam pelo filtro de CFOP; um período de 12 meses com algum mês sem notas não é apontado; empresas com menos de 14 meses, o sublimite de R$ 3,6 milhões e o teto de 5% do ISS ainda não são tratados.
 
 ## Como rodar no Windows (PowerShell)
 
@@ -203,7 +214,7 @@ Depois de importar as notas (passo 4), compare um período. O `--rules-on` é o 
 cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 2027-01-31 --rules-on 2027-07-01 --rbt12 120000 --now
 ```
 
-O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro: `144.00` contra `131.16` do híbrido.
+O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro: `144.00` contra `131.16` do híbrido. A confiança sai `Low`, por dois motivos: `ShortPeriod` (um mês só) e `MissingSales` (R$ 150 no mês dão R$ 1.800 no ano, longe dos R$ 84.000 esperados para um RBT12 de R$ 120.000).
 
 Para marcar um cliente CNPJ como Simples, ou confirmar que ele é do regime regular:
 
@@ -240,7 +251,7 @@ Para voltar a herdar do escritório, use `--inherit`:
 cargo run -p worker -- dev-settings --cnpj 12345678000199 --inherit sale-cfops --by "Ana" --reason "volta ao padrao"
 ```
 
-Repita o `dev-compare` depois de cada mudança para ver o efeito. Com `excluding-icms-iss`, o híbrido passa de `131.16` para `131.33`. As outras opções aparecem com `cargo run -p worker -- dev-settings --help`.
+Repita o `dev-compare` depois de cada mudança para ver o efeito. Com `excluding-icms-iss`, o híbrido passa de `131.16` para `131.33`. Com `--minimum-sales-coverage-percent 0`, a confiança passa de `Low` para `Medium`. As outras opções aparecem com `cargo run -p worker -- dev-settings --help`.
 
 ### 8. Outras tarefas na fila
 
