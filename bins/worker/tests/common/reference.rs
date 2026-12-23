@@ -52,7 +52,7 @@ pub fn test_rules() -> RuleSet {
         validated: false,
         validated_by: None,
         validated_on: None,
-        revenue_sublimit: None,
+        revenue_sublimit: Some(dec!(360000)),
         test_rates: false,
         brackets: vec![
             bracket(1, dec!(180000), dec!(0.04), dec!(0)),
@@ -70,6 +70,7 @@ pub fn test_rates_2089() -> RuleSet {
         cbs_rate: dec!(0.009),
         ibs_rate: dec!(0.001),
         test_rates: true,
+        revenue_sublimit: None,
         brackets: Vec::new(),
         ..test_rules()
     }

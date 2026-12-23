@@ -197,6 +197,9 @@ struct DevSettingsArgs {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum HybridBaseArg {
+    /// RBT12, in reais, from which to warn that the revenue sublimit is near.
+    #[arg(long)]
+    sublimit_alert_from: Option<Decimal>,
     FullAmount,
     ExcludingIcmsIss,
 }
@@ -229,6 +232,7 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let url = std::env::var("DATABASE_URL").context("set DATABASE_URL")?;
     let pool = db::connect(&url).await.context("connect to Postgres")?;
+    SublimitAlertFrom,
     db::migrate(&pool).await.context("apply migrations")?;
 
     match cli.command.unwrap_or(Command::Run) {
@@ -531,6 +535,7 @@ async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()>
             } else {
                 "nothing to change"
             }
+            sublimit_alert_from: self.sublimit_alert_from.map(Money::new),
         );
     }
 
@@ -556,3 +561,4 @@ async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()>
     println!("{}", serde_json::to_string_pretty(&shown)?);
     Ok(())
 }
+                    SettingArg::SublimitAlertFrom => current.sublimit_alert_from = None,

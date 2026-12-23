@@ -1,5 +1,5 @@
 //! Calculation trace ("memória de cálculo"): each step with the rule applied, the formula
-//! with its numbers and the result. It is what the detail screen and the report show.
+//! with its numbers and the result. It is what the detail screen shows; the report has the summary.
 //!
 //! `description` and `formula` are user-facing text for Brazilian accountants,
 //! so they stay in Portuguese and use the Brazilian number format.

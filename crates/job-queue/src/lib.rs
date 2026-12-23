@@ -104,6 +104,9 @@ pub trait JobQueue {
     /// Records a failure. The job goes back to the queue with a growing delay until the attempt
     /// limit; after that its status becomes `failed`.
     async fn fail(&self, id: i64, error: &str) -> Result<(), QueueError>;
+
+    /// Records a failure that trying again cannot solve: the status becomes `failed` at once.
+    async fn reject(&self, id: i64, error: &str) -> Result<(), QueueError>;
 }
 
 /// Delay before the next attempt: 30 s × number of attempts.

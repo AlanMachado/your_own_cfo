@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CalcError;
@@ -103,7 +104,13 @@ pub struct Settings {
     /// Smallest share of the RBT12 typed by the accountant that the period's sales, brought
     /// to a year, must reach. Below it, invoices are probably missing (RN-10).
     pub minimum_sales_coverage: Fraction,
+    /// RBT12 from which the accountant wants to be warned that the revenue sublimit is near.
+    /// The sublimit itself is law and comes from the rules.
+    pub sublimit_alert_from: Money,
 }
+
+/// R$ 3 million, the accountant's answer for companies close to the R$ 3.6 million sublimit.
+const DEFAULT_SUBLIMIT_ALERT: Decimal = Decimal::from_parts(3_000_000, 0, 0, false, 0);
 
 impl Default for Settings {
     fn default() -> Self {
@@ -114,6 +121,7 @@ impl Default for Settings {
             simples_supplier_credit_rate: TaxRate::ZERO,
             minimum_annual_gain: Money::ZERO,
             minimum_sales_coverage: Fraction::percent(70),
+            sublimit_alert_from: Money::new(DEFAULT_SUBLIMIT_ALERT),
         }
     }
 }
@@ -134,6 +142,8 @@ pub struct SettingsOverride {
     pub minimum_annual_gain: Option<Money>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimum_sales_coverage: Option<Fraction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sublimit_alert_from: Option<Money>,
 }
 
 impl SettingsOverride {
@@ -156,6 +166,7 @@ impl SettingsOverride {
             &mut self.minimum_sales_coverage,
             newer.minimum_sales_coverage,
         );
+        replace(&mut self.sublimit_alert_from, newer.sublimit_alert_from);
     }
 
     /// Checks what the types alone cannot guarantee.
@@ -170,6 +181,9 @@ impl SettingsOverride {
         }
         if let Some(gain) = self.minimum_annual_gain {
             gain.ensure_non_negative("minimum_annual_gain")?;
+        }
+        if let Some(amount) = self.sublimit_alert_from {
+            amount.ensure_non_negative("sublimit_alert_from")?;
         }
         Ok(())
     }
@@ -192,6 +206,7 @@ pub struct SettingSources {
     pub simples_supplier_credit_rate: SettingSource,
     pub minimum_annual_gain: SettingSource,
     pub minimum_sales_coverage: SettingSource,
+    pub sublimit_alert_from: SettingSource,
 }
 
 /// The settings a company ends up with, and where each one came from.
@@ -242,6 +257,11 @@ impl ResolvedSettings {
             &office.minimum_sales_coverage,
             system.minimum_sales_coverage,
         );
+        let (sublimit_alert_from, sublimit_alert_from_source) = pick(
+            &company.sublimit_alert_from,
+            &office.sublimit_alert_from,
+            system.sublimit_alert_from,
+        );
         ResolvedSettings {
             values: Settings {
                 hybrid_base,
@@ -250,6 +270,7 @@ impl ResolvedSettings {
                 simples_supplier_credit_rate,
                 minimum_annual_gain,
                 minimum_sales_coverage,
+                sublimit_alert_from,
             },
             sources: SettingSources {
                 hybrid_base: hybrid_base_source,
@@ -258,6 +279,7 @@ impl ResolvedSettings {
                 simples_supplier_credit_rate: simples_supplier_credit_rate_source,
                 minimum_annual_gain: minimum_annual_gain_source,
                 minimum_sales_coverage: minimum_sales_coverage_source,
+                sublimit_alert_from: sublimit_alert_from_source,
             },
         }
     }
@@ -367,6 +389,14 @@ mod tests {
         };
         assert_eq!(
             negative.validate().expect_err("negative gain").code(),
+            "NEGATIVE_VALUE"
+        );
+        let negative = SettingsOverride {
+            sublimit_alert_from: Some(Money::new(dec!(-1))),
+            ..SettingsOverride::default()
+        };
+        assert_eq!(
+            negative.validate().expect_err("negative amount").code(),
             "NEGATIVE_VALUE"
         );
     }

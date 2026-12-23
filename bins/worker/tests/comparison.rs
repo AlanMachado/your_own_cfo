@@ -5,11 +5,12 @@
 
 use db::documents::NewCancellation;
 use engine::{
-    Confidence, ConfidenceReason, Fraction, HybridBase, Rbt12Source, RecommendationReason,
-    SaleCfop, SaleCfops, Scenario, SettingSource, SimplesRegime,
+    CalcError, ComparisonWarning, Confidence, ConfidenceReason, Fraction, HybridBase, Rbt12Source,
+    RecommendationReason, SaleCfop, SaleCfops, Scenario, SettingSource, SimplesRegime,
 };
 use rust_decimal_macros::dec;
 use uuid::Uuid;
+use worker::decision::{self, DecisionWarning};
 use worker::settings::{self, company_scope, office_scope};
 use worker::tasks::comparison::{self, RecalculationPayload};
 
@@ -437,6 +438,44 @@ async fn missing_sales_follow_the_accountant_setting() {
             by_default.comparison.hybrid_result
         );
     }
+}
+
+/// The accountant's answer for the sublimit: warn close to it, recommend nothing above it.
+#[tokio::test]
+async fn sublimit_warns_close_to_it_and_asks_for_manual_review_above_it() {
+    let Some(env) = env().await else { return };
+    let pool = &env.pool;
+    let company = reference_company(&env).await;
+    let run = async || comparison::run(pool, &january(company.id)).await;
+    assert_eq!(run().await.expect("compares").comparison.warnings, []);
+
+    settings::change(pool, office_scope(&company), "Ana", "office policy", |s| {
+        s.sublimit_alert_from = Some(brl(dec!(120000)));
+    })
+    .await
+    .expect("changes");
+    let near = run().await.expect("compares");
+    assert_eq!(near.comparison.warnings, [ComparisonWarning::NearSublimit]);
+    let source = near.input.settings.sources.sublimit_alert_from;
+    assert_eq!(source, SettingSource::Office);
+    let decision = decision::decide(
+        pool,
+        company.id,
+        near.calculation_id,
+        SimplesRegime::Hybrid,
+        "Ana",
+        "checked by hand",
+    )
+    .await
+    .expect("records");
+    assert!(decision.warnings.contains(&DecisionWarning::NearSublimit));
+
+    db::companies::set_rbt12(pool, company.id, Some(dec!(360000.01)))
+        .await
+        .expect("rbt12");
+    let error = run().await.expect_err("above the sublimit");
+    let error = error.downcast_ref::<CalcError>().expect("engine error");
+    assert!(error.needs_manual_review());
 }
 
 #[tokio::test]

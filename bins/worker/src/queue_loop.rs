@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use engine::CalcError;
 use job_queue::{JobQueue, QueueError};
 use tokio::sync::watch;
 use tracing::{error, info, warn};
@@ -48,10 +49,19 @@ pub async fn process_next<Q: JobQueue, R: TaskRunner>(
             queue.complete(job.id).await?;
             info!(id = job.id, "job done");
         }
-        Err(e) => {
-            warn!(id = job.id, error = %e, "job failed");
-            queue.fail(job.id, &format!("{e:#}")).await?;
-        }
+        Err(e) => match e
+            .downcast_ref::<CalcError>()
+            .filter(|c| c.needs_manual_review())
+        {
+            Some(c) => {
+                warn!(id = job.id, code = c.code(), "job needs manual review");
+                queue.reject(job.id, &format!("{}: {c}", c.code())).await?;
+            }
+            None => {
+                warn!(id = job.id, error = %e, "job failed");
+                queue.fail(job.id, &format!("{e:#}")).await?;
+            }
+        },
     }
     Ok(true)
 }
@@ -60,7 +70,9 @@ pub async fn process_next<Q: JobQueue, R: TaskRunner>(
 mod tests {
     use super::*;
     use anyhow::bail;
+    use engine::Money;
     use job_queue::{InMemoryJobQueue, Job, JobKind, JobStatus, NewJob};
+    use rust_decimal_macros::dec;
     use serde_json::json;
 
     struct AlwaysOk;
@@ -111,6 +123,32 @@ mod tests {
             queue.status(id).await,
             Some(JobStatus::Failed("boom".into()))
         );
+    }
+
+    struct AboveSublimit;
+    impl TaskRunner for AboveSublimit {
+        async fn execute(&self, _job: &Job) -> anyhow::Result<()> {
+            let error = CalcError::Rbt12AboveSublimit {
+                rbt12: Money::new(dec!(4000000)),
+                sublimit: Money::new(dec!(3600000)),
+            };
+            Err(anyhow::Error::from(error).context("comparison"))
+        }
+    }
+
+    #[tokio::test]
+    async fn job_for_manual_review_is_not_repeated() {
+        let queue = InMemoryJobQueue::new(5);
+        let id = queue.enqueue(report_job()).await.expect("enqueues");
+        assert!(
+            process_next(&queue, &AboveSublimit)
+                .await
+                .expect("processes")
+        );
+        let Some(JobStatus::Failed(error)) = queue.status(id).await else {
+            panic!("failed on the first attempt");
+        };
+        assert!(error.starts_with("RBT12_ABOVE_SUBLIMIT: "), "{error}");
     }
 
     #[tokio::test]

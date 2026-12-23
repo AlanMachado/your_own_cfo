@@ -35,6 +35,8 @@ pub struct DecisionRow {
     /// As the engine wrote them in the calculation's result.
     pub recommendation: String,
     pub confidence: String,
+    /// The calculation warned that the revenue sublimit is near.
+    pub near_sublimit: bool,
     /// Recommendation of the newest comparison for the same semester.
     pub latest_recommendation: String,
 }
@@ -69,6 +71,7 @@ pub async fn history(pool: &PgPool, company_id: Uuid) -> Result<Vec<DecisionRow>
                   c.rules_validated,
                   c.result->>'recommendation' AS "recommendation!",
                   c.result->>'confidence' AS "confidence!",
+                  coalesce(c.result->'warnings' ? 'NearSublimit', false) AS "near_sublimit!",
                   (SELECT n.result->>'recommendation' FROM calculation n
                     WHERE n.company_id = d.company_id AND n.kind = 'comparison'
                       AND (n.input->>'rules_on')::date >= d.semester_start
