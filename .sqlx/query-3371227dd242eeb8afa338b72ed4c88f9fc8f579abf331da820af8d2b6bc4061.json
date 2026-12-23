@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT annex, number, rbt12_limit, nominal_rate, deduction, cbs_share, ibs_share,\n                  icms_iss_share\n             FROM simples_bracket\n            WHERE rule_set_version = $1\n            ORDER BY annex, number",
+  "query": "SELECT annex, number, rbt12_limit, nominal_rate, deduction, cbs_share, ibs_share,\n                  icms_iss_share, iss_cap_above, iss_cap_rate, iss_cap_cbs_share, iss_cap_ibs_share\n             FROM simples_bracket\n            WHERE rule_set_version = $1\n            ORDER BY annex, number",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,50 @@
             "name": "icms_iss_share"
           }
         }
+      },
+      {
+        "ordinal": 8,
+        "name": "iss_cap_above",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "iss_cap_above"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "iss_cap_rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "iss_cap_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "iss_cap_cbs_share",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "iss_cap_cbs_share"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "iss_cap_ibs_share",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "iss_cap_ibs_share"
+          }
+        }
       }
     ],
     "parameters": {
@@ -105,8 +149,12 @@
       false,
       false,
       false,
+      true,
+      true,
+      true,
+      true,
       true
     ]
   },
-  "hash": "195457dd0dc8109100acc4a7c29e6384e1a5809dc9b9f8512844a48f64a454e0"
+  "hash": "3371227dd242eeb8afa338b72ed4c88f9fc8f579abf331da820af8d2b6bc4061"
 }

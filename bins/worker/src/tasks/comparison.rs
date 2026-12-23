@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use anyhow::{Context, anyhow, bail};
-use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate};
+use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate, Utc};
 use db::PgPool;
 use db::rules::{RuleSet, TestRates};
 use engine::{
     Aggregation, Annex, Apportionment, Buyer, CbsIbsRates, CompanyProfile, Comparison, Fraction,
-    Money, PeriodInvoices, PeriodLength, Purchase, Rbt12Source, ResolvedSettings, Rules, Sale,
-    SimplesBracket, TaxRate, aggregate, compare,
+    IssCap, Money, PeriodInvoices, PeriodLength, Purchase, Rbt12Source, ResolvedSettings, Rules,
+    Sale, SimplesBracket, TaxRate, aggregate, compare,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -139,6 +139,15 @@ pub fn to_engine_rules(set: &RuleSet) -> anyhow::Result<Rules> {
                 ibs: Fraction::new(b.ibs_share)?,
                 icms_iss: b.icms_iss_share.map(Fraction::new).transpose()?,
             },
+            iss_cap: match &b.iss_cap {
+                Some(cap) => Some(IssCap {
+                    above: TaxRate::new(cap.above)?,
+                    iss_rate: TaxRate::new(cap.iss_rate)?,
+                    cbs: Fraction::new(cap.cbs_share)?,
+                    ibs: Fraction::new(cap.ibs_share)?,
+                }),
+                None => None,
+            },
         });
     }
     Ok(Rules {
@@ -146,13 +155,25 @@ pub fn to_engine_rules(set: &RuleSet) -> anyhow::Result<Rules> {
         effective_from: set.effective_from.to_string(),
         cbs_rate: TaxRate::new(set.cbs_rate)?,
         ibs_rate: TaxRate::new(set.ibs_rate)?,
+        revenue_sublimit: set.revenue_sublimit.map(Money::new),
         brackets,
     })
 }
 
-/// Reads a rules file, checks that the engine accepts it and saves it.
-pub async fn load_rules(pool: &PgPool, json: &str) -> anyhow::Result<RuleSet> {
+/// Reads a rules file, checks that the engine accepts it and saves it, not validated. `replaces`
+/// is the version it takes the place of, if any.
+pub async fn load_rules(
+    pool: &PgPool,
+    json: &str,
+    replaces: Option<&str>,
+) -> anyhow::Result<RuleSet> {
     let set: RuleSet = serde_json::from_str(json).context("invalid rules file")?;
+    if set.validated || set.validated_by.is_some() || set.validated_on.is_some() {
+        bail!(
+            "rule set {}: a file cannot say it is validated; use validate-rules",
+            set.version
+        );
+    }
     if set.brackets.is_empty() && !set.test_rates {
         bail!("rule set {} has no brackets", set.version);
     }
@@ -162,9 +183,27 @@ pub async fn load_rules(pool: &PgPool, json: &str) -> anyhow::Result<RuleSet> {
             set.version
         );
     }
-    to_engine_rules(&set).with_context(|| format!("rule set {}", set.version))?;
-    db::rules::save_rule_set(pool, &set).await?;
-    Ok(set)
+    to_engine_rules(&set)
+        .and_then(|rules| Ok(rules.check()?))
+        .with_context(|| format!("rule set {}", set.version))?;
+    Ok(db::rules::save_rule_set(pool, &set, replaces).await?)
+}
+
+/// Records the accountant's validation of a rule set, with the date of the signed document.
+pub async fn validate_rules(
+    pool: &PgPool,
+    version: &str,
+    by: &str,
+    on: NaiveDate,
+) -> anyhow::Result<RuleSet> {
+    if by.trim().is_empty() {
+        bail!("a validation needs the name of the accountant");
+    }
+    // Every Brazilian time zone is behind UTC, so a later date is a typing mistake.
+    if on > Utc::now().date_naive() {
+        bail!("the validation date {on} is in the future");
+    }
+    Ok(db::rules::validate_rule_set(pool, version, by.trim(), on).await?)
 }
 
 /// The CBS and IBS rates being tested on `date`; `None` when the taxes were being collected.
@@ -464,25 +503,14 @@ mod tests {
     }
 
     #[test]
-    fn dev_rules_file_is_accepted_by_the_engine() {
-        let json = include_str!("../../../../dev/rules/dev-2027-annex-i-unvalidated.json");
-        let set: RuleSet = serde_json::from_str(json).expect("parses");
-        let rules = to_engine_rules(&set).expect("valid rules");
-        assert!(!set.validated);
-        assert_eq!(rules.total_rate().expect("rate").value(), dec!(0.105));
-    }
-
-    #[test]
     fn dev_test_rates_file_is_accepted() {
         let json = include_str!("../../../../dev/rules/dev-2026-test-rates.json");
         let set: RuleSet = serde_json::from_str(json).expect("parses");
         assert!(set.test_rates && set.brackets.is_empty());
         to_engine_rules(&set).expect("valid rates");
-        // The two development files must not overlap.
-        let next: RuleSet = serde_json::from_str(include_str!(
-            "../../../../dev/rules/dev-2027-annex-i-unvalidated.json"
-        ))
-        .expect("parses");
+        // The test period ends the day before the 2027 rules start.
+        let next: RuleSet =
+            serde_json::from_str(include_str!("../../../../rules/2027.1.json")).expect("parses");
         assert_eq!(
             set.effective_to.and_then(|d| d.succ_opt()),
             Some(next.effective_from)
@@ -491,8 +519,7 @@ mod tests {
 
     #[test]
     fn out_of_range_rate_is_rejected() {
-        let json = include_str!("../../../../dev/rules/dev-2027-annex-i-unvalidated.json")
-            .replace("\"0.104\"", "\"10.4\"");
+        let json = include_str!("../../../../rules/2027.1.json").replace("\"0.104\"", "\"10.4\"");
         let set: RuleSet = serde_json::from_str(&json).expect("parses");
         assert!(to_engine_rules(&set).is_err());
     }

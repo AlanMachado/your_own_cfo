@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT version, effective_from, effective_to, cbs_rate, ibs_rate, legal_source, validated,\n                  test_rates\n             FROM rule_set\n            WHERE effective_from <= $1 AND (effective_to IS NULL OR effective_to >= $1)\n            ORDER BY effective_from DESC\n            LIMIT 1",
+  "query": "SELECT version, effective_from, effective_to, cbs_rate, ibs_rate, legal_source, validated,\n                  validated_by, validated_on, revenue_sublimit, test_rates\n             FROM rule_set WHERE version = $1",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,39 @@
       },
       {
         "ordinal": 7,
+        "name": "validated_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "validated_by"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "validated_on",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "validated_on"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "revenue_sublimit",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "revenue_sublimit"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
         "name": "test_rates",
         "type_info": "Bool",
         "origin": {
@@ -94,7 +127,7 @@
     ],
     "parameters": {
       "Left": [
-        "Date"
+        "Text"
       ]
     },
     "nullable": [
@@ -105,8 +138,11 @@
       false,
       false,
       false,
+      true,
+      true,
+      true,
       false
     ]
   },
-  "hash": "a8551985cbd33a5bf1a102cae0291dacf46177226bf98bbff45e851cc25e0709"
+  "hash": "3a04c899db25ff4d14faaa4857143bf20d27fea497a96fe56aa6642881f30c79"
 }

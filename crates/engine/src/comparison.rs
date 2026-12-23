@@ -17,9 +17,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::CalcError;
 use crate::rules::{Annex, Rules};
 use crate::settings::{HybridBase, Settings};
-use crate::simples::effective_rate;
+use crate::simples::{EffectiveRate, effective_rate};
 use crate::trace::{CalcStep, Trace};
-use crate::values::{Fraction, Money};
+use crate::values::{Fraction, Money, TaxRate};
 
 /// How a Simples Nacional company pays IBS and CBS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -170,6 +170,8 @@ pub struct Comparison {
     /// 2 regimes × 2 scenarios, calculated with the period's total sales.
     pub results: Vec<RegimeResult>,
     /// `s`: sales to standard-regime companies ÷ total sales.
+    /// Bracket, effective rate and shares used (RN-02).
+    pub effective_rate: EffectiveRate,
     pub b2b_share: Fraction,
     /// `s*`: above it the hybrid regime is better. `None` when the hybrid never pays off.
     pub break_even: Option<Fraction>,
@@ -226,6 +228,7 @@ pub fn compare(
     let mut t = Trace::default();
     let eff = effective_rate(rules, input.annex, input.rbt12)?;
     let rate = eff.rate;
+    record_effective_rate(input, rules, &eff, &mut t)?;
     let p = eff.apportionment.cbs_ibs()?;
     let total_rate = rules.total_rate()?;
     // Part of the operation that CBS and IBS apply to under the hybrid regime (RN-14).
@@ -420,6 +423,7 @@ pub fn compare(
             hybrid_fc,
             hybrid_b2b,
         ],
+        effective_rate: eff,
         b2b_share,
         break_even,
         pure_result: pure_total,
@@ -431,6 +435,47 @@ pub fn compare(
         confidence_reasons,
         trace: t.into_steps(),
     })
+}
+
+/// RN-02: shows where the effective rate came from and, when the ISS reached its cap, the split
+/// of what is left.
+fn record_effective_rate(
+    input: &ComparisonInput,
+    rules: &Rules,
+    eff: &EffectiveRate,
+    t: &mut Trace,
+) -> Result<(), CalcError> {
+    let bracket = rules.bracket(input.annex, input.rbt12)?;
+    t.record(
+        "RN-02",
+        &format!(
+            "DAS de 12 meses na {}ª faixa do Anexo {} (alíquota efetiva de {})",
+            eff.bracket,
+            input.annex.as_str(),
+            eff.rate
+        ),
+        format!(
+            "{} × {} − {}",
+            input.rbt12, bracket.nominal_rate, bracket.deduction
+        ),
+        (input.rbt12 * eff.rate).rounded(),
+    );
+    if let Some(cap) = bracket.iss_cap.filter(|_| eff.iss_capped) {
+        let above_iss = TaxRate::new(eff.rate.value() - cap.iss_rate.value())?;
+        t.record(
+            "RN-02",
+            &format!(
+                "CBS e IBS dentro do DAS de 12 meses, com o ISS limitado a {}",
+                cap.iss_rate
+            ),
+            format!(
+                "{} × ({} − {}) × ({} + {})",
+                input.rbt12, eff.rate, cap.iss_rate, cap.cbs, cap.ibs
+            ),
+            (input.rbt12 * above_iss * cap.cbs.checked_add(cap.ibs)?).rounded(),
+        );
+    }
+    Ok(())
 }
 
 /// RN-09: `s* = consumer_loss ÷ (b2b_gain + consumer_loss)`.

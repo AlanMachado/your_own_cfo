@@ -22,7 +22,7 @@ pub use comparison::{
     RecommendationReason, RegimeResult, Scenario, SimplesRegime, compare,
 };
 pub use error::CalcError;
-pub use rules::{Annex, Apportionment, CbsIbsRates, Rules, SimplesBracket};
+pub use rules::{Annex, Apportionment, CbsIbsRates, IssCap, Rules, SimplesBracket};
 pub use settings::{
     HybridBase, ResolvedSettings, SaleCfop, SaleCfops, SettingSource, SettingSources, Settings,
     SettingsOverride, TestPeriodCredit,

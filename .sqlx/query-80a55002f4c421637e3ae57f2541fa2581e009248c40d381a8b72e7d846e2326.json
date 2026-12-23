@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT effective_from, effective_to, cbs_rate, ibs_rate\n             FROM rule_set WHERE test_rates ORDER BY effective_from",
+  "query": "SELECT effective_from, effective_to, cbs_rate, ibs_rate\n             FROM rule_set WHERE test_rates AND replaced_by IS NULL ORDER BY effective_from",
   "describe": {
     "columns": [
       {
@@ -58,5 +58,5 @@
       false
     ]
   },
-  "hash": "3370eb5e0c15cd4f9d8fef862ab5b80d351e5ddfccb68a00b5d38ad6485f25cb"
+  "hash": "80a55002f4c421637e3ae57f2541fa2581e009248c40d381a8b72e7d846e2326"
 }

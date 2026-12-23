@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rule_set SET validated = true, validated_by = $2, validated_on = $3\n            WHERE version = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3f356ed48ae847f84e52559eafa9608ea2987f45e0493bc05dd210ae82e7f873"
+}

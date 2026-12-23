@@ -530,6 +530,7 @@ mod tests {
             effective_from: "2027-01-01".into(),
             cbs_rate: in_force.cbs,
             ibs_rate: in_force.ibs,
+            revenue_sublimit: None,
             brackets: Vec::new(),
         }
     }
