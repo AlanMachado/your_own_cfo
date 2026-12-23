@@ -11,12 +11,13 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 
 | Parte | Situação |
 | --- | --- |
-| `crates/engine`: alíquota efetiva do Simples, comparador puro × híbrido e agregação das notas | Pronto e testado com o caso de referência |
+| `crates/engine`: alíquota efetiva do Simples, comparador puro × híbrido, agregação das notas e configurações do contador | Pronto e testado com o caso de referência |
 | `crates/nfe-parser`: leitura de NF-e, NFC-e e cancelamentos | Pronto e testado com XMLs sintéticos; NFS-e nacional pendente |
 | `crates/job-queue`: fila de tarefas no Postgres | Pronta, com implementação em memória para testes |
-| `crates/db`: acesso ao banco com queries checadas na compilação | Escritórios, empresas, importação, regras legais, classificação de clientes e cálculos |
+| `crates/db`: acesso ao banco com queries checadas na compilação | Escritórios, empresas, importação, regras legais, classificação de clientes, configurações e cálculos |
 | `crates/storage`: arquivos no S3 (SeaweedFS local, Supabase Storage em produção) | Pronto |
 | `bins/worker`: importação de ZIP de XMLs e comparador com as notas importadas | Prontos; relatório e expurgo ainda pendentes |
+| Configurações do contador, por escritório e por empresa | Prontas no banco e na linha de comando; tela ainda não iniciada |
 | Tabelas legais validadas pelo contador | Pendente: só existe um arquivo de desenvolvimento **não validado** |
 | Caixa seguro, API, telas | Ainda não iniciados |
 
@@ -52,8 +53,8 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
 ### Como o comparador usa as notas
 
 1. As regras legais (CBS, IBS e faixas do Simples) ficam no banco como um conjunto com vigência e fonte (`rule_set`), carregado de um arquivo JSON. Dois conjuntos não podem valer nas mesmas datas.
-2. O job `recalculation` recebe `{"company_id", "period_from", "period_to"}` (datas inclusivas, horário de Brasília) e usa o conjunto de regras vigente no primeiro dia do período.
-3. O RBT12 é o digitado na empresa. Sem ele, é a receita das notas importadas, menos as devoluções, em 12 meses. A partir de 2027, essa janela termina um mês antes: para março de 2027, vai de fevereiro de 2026 a janeiro de 2027.
+2. O job `recalculation` recebe `{"company_id", "period_from", "period_to"}` (datas inclusivas, horário de Brasília) e usa o conjunto de regras vigente no primeiro dia do período. Para decidir um semestre futuro com notas passadas, `rules_on` diz em que dia a opção passa a valer, e as regras desse dia são usadas.
+3. O RBT12 é o digitado na empresa. Sem ele, é a receita das notas importadas, menos as devoluções, em 12 meses. A partir de 2027, essa janela termina um mês antes: para março de 2027, vai de fevereiro de 2026 a janeiro de 2027. Quando `rules_on` é posterior ao período, são os 12 meses que terminam com ele.
 4. As notas do período, sem as canceladas, são separadas pela direção da mercadoria (`tpNF`) e pela finalidade (`finNFe`):
    - venda com CPF ou sem destinatário: consumidor final;
    - venda a CNPJ marcado como Simples: também conta como consumidor final;
@@ -67,9 +68,25 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
 
    O valor da venda é produtos + serviços + frete + seguro + outras despesas − descontos, sem IPI nem ICMS-ST.
 5. A confiança (RN-10) conta como classificadas as vendas a pessoa física e a clientes que o contador marcou. Um CNPJ que ficou no padrão conta como suposição.
-6. O cálculo fica guardado em `calculation`, com as entradas, a versão das regras, se elas foram validadas e a versão do motor (RN-13).
+6. O cálculo fica guardado em `calculation`, com as entradas, as configurações usadas, a versão das regras, se elas foram validadas e a versão do motor (RN-13).
 
-Limitações atuais, à espera do contador: os CFOPs são guardados, mas ainda não filtram as saídas, então uma remessa com finalidade normal conta como venda. As notas de 2026 trazem só o imposto de teste, e a conversão para as alíquotas de 2027 ainda não existe.
+### O que o contador configura
+
+A lei é igual para todos e fica em `rule_set`. O que é interpretação ou critério de negócio, o contador escolhe (RN-14). Ele define um padrão para o escritório e muda só o que for diferente em cada empresa. Cada escolha vale na ordem empresa → escritório → padrão do sistema.
+
+| Configuração | Opções | Padrão do sistema |
+| --- | --- | --- |
+| `hybrid_base`: o ICMS e o ISS pagos no DAS saem da base da CBS e do IBS no híbrido? | `full_amount` (não saem), `excluding_icms_iss` (saem) | `full_amount` |
+| `sale_cfops`: quais CFOPs contam como venda, na comparação e no RBT12 | `all` ou uma lista de CFOPs de saída | `all` |
+| `test_period_credit`: crédito das compras emitidas no período de teste da CBS e do IBS | `as_shown` (valor da nota), `convert` (converte para as alíquotas em vigor), `convert_and_estimate` (converte e estima as notas que não informam) | `convert` |
+| `simples_supplier_credit_rate`: crédito estimado do fornecedor do Simples no período de teste | percentual sobre a nota; só vale com `convert_and_estimate` | 0% |
+| `minimum_annual_gain`: ganho anual mínimo para recomendar o híbrido (RN-15) | valor em reais | R$ 0,00 |
+
+- Toda mudança registra quem fez, quando e por quê. As versões antigas ficam em `settings_change`.
+- Cada cálculo guarda as configurações que usou e de onde veio cada uma. Mudar depois não altera os cálculos antigos.
+- O resultado mostra quanto do crédito foi convertido, quanto foi estimado e a receita excluída por CFOP.
+
+Limitações atuais: devoluções não passam pelo filtro de CFOP; empresas com menos de 14 meses, o sublimite de R$ 3,6 milhões e o teto de 5% do ISS ainda não são tratados.
 
 ## Como rodar no Windows (PowerShell)
 
@@ -103,7 +120,7 @@ docker compose logs seaweedfs-init
 
 O `docker compose ps` deve mostrar `postgres` e `seaweedfs` rodando; o `seaweedfs-init` aparece como encerrado, o que é normal, porque ele só cria o bucket e sai. O último comando deve mostrar `bucket your-own-cfo ready`. A página do SeaweedFS fica em http://localhost:9333.
 
-As migrações agora são aplicadas pelo worker, não pelo Docker. Recrie o banco local uma vez se ele foi criado antes dessa mudança, ou se tem notas importadas antes da migração `0004`. Essas notas não têm os campos novos, e reimportar por cima não os preenche, porque a importação pula notas que já existem:
+As migrações agora são aplicadas pelo worker, não pelo Docker. Recrie o banco local uma vez se ele foi criado antes dessa mudança, ou se tem notas importadas antes da migração `0005`. Essas notas não têm todos os campos novos, e reimportar por cima não os preenche, porque a importação pula notas que já existem:
 
 ```powershell
 docker compose down -v
@@ -171,19 +188,22 @@ Os XMLs guardados podem ser vistos no navegador de arquivos do SeaweedFS, em htt
 
 ### 6. Comparar puro × híbrido
 
-Carregue as regras de desenvolvimento uma vez. Elas valem só em 2027 e **não foram validadas por um contador**; o worker avisa isso em cada cálculo.
+Carregue os dois arquivos de regras de desenvolvimento, nesta ordem. Eles **não foram validados por um contador**, e o worker avisa isso em cada cálculo.
 
 ```powershell
 cargo run -p worker -- load-rules --file dev/rules/dev-2027-annex-i-unvalidated.json
+cargo run -p worker -- load-rules --file dev/rules/dev-2026-test-rates.json
 ```
 
-Depois de importar as notas (passo 4), compare um período. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas importadas:
+O primeiro tem as regras de 2027, que começam em 01/03/2027 por causa do adiamento decidido no STF (ainda sem referendo do plenário). O segundo tem só as alíquotas de teste, que servem para ler as notas emitidas antes disso.
+
+Depois de importar as notas (passo 4), compare um período. O `--rules-on` é o dia em que a opção passaria a valer: 01/07/2027 para quem decide na janela de março. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas importadas:
 
 ```powershell
-cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 2027-01-31 --rbt12 120000 --now
+cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 2027-01-31 --rules-on 2027-07-01 --rbt12 120000 --now
 ```
 
-O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro.
+O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro: `144.00` contra `131.16` do híbrido.
 
 Para marcar um cliente CNPJ como Simples, ou confirmar que ele é do regime regular:
 
@@ -199,7 +219,30 @@ docker compose exec postgres psql -U cfo -d cfo -c "select id, period_from, peri
 
 As regras de desenvolvimento só têm a 1ª faixa do Anexo I, ou seja, RBT12 de até R$ 180 mil. Acima disso, o cálculo falha com `RBT12_ABOVE_BRACKETS` até as tabelas reais serem carregadas.
 
-### 7. Outras tarefas na fila
+### 7. Configurar como o contador
+
+Sem `--cnpj`, a escolha vale para o escritório inteiro. Com ele, só para aquela empresa. Toda mudança pede `--by` e `--reason`:
+
+```powershell
+cargo run -p worker -- dev-settings --hybrid-base excluding-icms-iss --minimum-annual-gain 1200 --by "Ana" --reason "padrao do escritorio"
+cargo run -p worker -- dev-settings --cnpj 12345678000199 --sale-cfops "5102,6102" --by "Ana" --reason "so vende mercadoria"
+```
+
+Só com `--cnpj`, o comando mostra as escolhas da empresa, o resultado final com a origem de cada uma e o histórico:
+
+```powershell
+cargo run -p worker -- dev-settings --cnpj 12345678000199
+```
+
+Para voltar a herdar do escritório, use `--inherit`:
+
+```powershell
+cargo run -p worker -- dev-settings --cnpj 12345678000199 --inherit sale-cfops --by "Ana" --reason "volta ao padrao"
+```
+
+Repita o `dev-compare` depois de cada mudança para ver o efeito. Com `excluding-icms-iss`, o híbrido passa de `131.16` para `131.33`. As outras opções aparecem com `cargo run -p worker -- dev-settings --help`.
+
+### 8. Outras tarefas na fila
 
 Relatório e expurgo ainda falham de propósito com "not implemented yet", o que serve para ver as novas tentativas:
 
@@ -210,7 +253,7 @@ docker compose exec postgres psql -U cfo -d cfo -c "update job set run_at = now(
 
 O `jsonb_build_object` evita aspas duplas, que o PowerShell remove ao repassar o comando para o Docker. O segundo comando antecipa a próxima tentativa, sem esperar o intervalo.
 
-### 8. Parar
+### 9. Parar
 
 `Ctrl+C` no terminal do worker encerra depois da tarefa atual. Para desligar os serviços:
 

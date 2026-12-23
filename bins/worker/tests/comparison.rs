@@ -7,10 +7,14 @@ use chrono::{DateTime, FixedOffset, NaiveDate};
 use db::PgPool;
 use db::documents::{NewCancellation, NewDocument};
 use db::rules::{BracketRow, RuleSet};
-use engine::{Confidence, Money, Scenario, SimplesRegime};
+use engine::{
+    Confidence, HybridBase, Money, RecommendationReason, SaleCfop, SaleCfops, Scenario,
+    SettingSource, SimplesRegime,
+};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use uuid::Uuid;
+use worker::settings::{self, company_scope, office_scope};
 use worker::tasks::comparison::{self, Rbt12Source, RecalculationPayload};
 
 mod common;
@@ -43,6 +47,7 @@ fn test_rules() -> RuleSet {
         deduction,
         cbs_share: dec!(0.1533),
         ibs_share: dec!(0.0017),
+        icms_iss_share: Some(dec!(0.34)),
     };
     RuleSet {
         version: TEST_RULES.into(),
@@ -52,6 +57,7 @@ fn test_rules() -> RuleSet {
         ibs_rate: dec!(0.001),
         legal_source: "integration tests only".into(),
         validated: false,
+        test_rates: false,
         brackets: vec![
             bracket(1, dec!(180000), dec!(0.04), dec!(0)),
             bracket(2, dec!(360000), dec!(0.073), dec!(5940)),
@@ -59,9 +65,25 @@ fn test_rules() -> RuleSet {
     }
 }
 
+/// The year before the rules start, with CBS and IBS only shown on invoices.
+fn test_rates_2089() -> RuleSet {
+    RuleSet {
+        version: "test-2089-rates".into(),
+        effective_from: date(2089, 1, 1),
+        effective_to: Some(date(2089, 12, 31)),
+        cbs_rate: dec!(0.009),
+        ibs_rate: dec!(0.001),
+        test_rates: true,
+        brackets: Vec::new(),
+        ..test_rules()
+    }
+}
+
 async fn load_test_rules(pool: &PgPool) {
-    let json = serde_json::to_string(&test_rules()).expect("serializes");
-    comparison::load_rules(pool, &json).await.expect("loads");
+    for set in [test_rules(), test_rates_2089()] {
+        let json = serde_json::to_string(&set).expect("serializes");
+        comparison::load_rules(pool, &json).await.expect("loads");
+    }
 }
 
 struct Doc {
@@ -73,6 +95,7 @@ struct Doc {
     simples_cbs: Decimal,
     issuer: &'static str,
     issuer_crt: Option<i16>,
+    cfop: &'static str,
     recipient: Option<(&'static str, &'static str)>,
 }
 
@@ -99,7 +122,10 @@ async fn insert(pool: &PgPool, company_id: Uuid, doc: &Doc) -> String {
         ibs: dec!(0),
         simples_cbs: doc.simples_cbs,
         simples_ibs: dec!(0),
-        cfops: vec!["5102".into()],
+        pis: dec!(0),
+        cofins: dec!(0),
+        cbs_ibs_informed: !doc.cbs.is_zero(),
+        revenue_by_cfop: vec![(doc.cfop.into(), doc.total)],
         xml_key: format!("xml/test/{access_key}.xml.gz"),
         xml_sha256: "0".repeat(64),
         keep_until: date(2096, 12, 31),
@@ -121,6 +147,7 @@ fn sale(day: NaiveDate, total: Decimal, recipient: Option<(&'static str, &'stati
         simples_cbs: dec!(0),
         issuer: COMPANY_CNPJ,
         issuer_crt: Some(1),
+        cfop: "5102",
         recipient,
     }
 }
@@ -154,6 +181,7 @@ async fn reference_month(pool: &PgPool, company_id: Uuid) {
             simples_cbs: dec!(0),
             issuer: SUPPLIER_CNPJ,
             issuer_crt: Some(3),
+            cfop: "5102",
             recipient: Some(("cnpj", COMPANY_CNPJ)),
         },
     )
@@ -165,6 +193,7 @@ fn january(company_id: Uuid) -> RecalculationPayload {
         company_id,
         period_from: date(2090, 1, 1),
         period_to: date(2090, 1, 31),
+        rules_on: None,
     }
 }
 
@@ -420,6 +449,7 @@ async fn period_without_rules_fails() {
             company_id: company.id,
             period_from: date(2200, 1, 1),
             period_to: date(2200, 1, 31),
+            rules_on: None,
         },
     )
     .await
@@ -443,4 +473,310 @@ async fn overlapping_rule_set_is_refused() {
         .await
         .expect_err("overlaps test-2090");
     assert_eq!(error.code(), "RULE_SET_OVERLAP");
+}
+
+/// A company with the reference month, whose customer is confirmed as standard regime.
+async fn reference_company(env: &common::Env) -> db::companies::Company {
+    load_test_rules(&env.pool).await;
+    let company = new_company(env, COMPANY_CNPJ).await;
+    db::companies::set_rbt12(&env.pool, company.id, Some(dec!(120000)))
+        .await
+        .expect("rbt12");
+    reference_month(&env.pool, company.id).await;
+    company
+}
+
+#[tokio::test]
+async fn company_setting_overrides_the_office_and_old_calculations_stay() {
+    let Some(env) = env().await else { return };
+    let pool = &env.pool;
+    let company = reference_company(&env).await;
+    let gain = |value| Some(brl(value));
+
+    // Hybrid earns R$ 203.00 in the month, R$ 2,436.00 in a year.
+    settings::change(pool, office_scope(&company), "Ana", "office policy", |s| {
+        s.minimum_annual_gain = gain(dec!(3000));
+        s.hybrid_base = Some(HybridBase::FullAmount);
+    })
+    .await
+    .expect("changes")
+    .expect("something changed");
+    let by_office = comparison::run(pool, &january(company.id))
+        .await
+        .expect("compares");
+    assert_eq!(by_office.comparison.recommendation, SimplesRegime::Pure);
+    assert_eq!(
+        by_office.comparison.recommendation_reason,
+        RecommendationReason::GainBelowMinimum
+    );
+    assert_eq!(
+        by_office.input.settings.sources.minimum_annual_gain,
+        SettingSource::Office
+    );
+
+    settings::change(
+        pool,
+        company_scope(&company),
+        "Bruno",
+        "client asked",
+        |s| {
+            s.minimum_annual_gain = gain(dec!(1000));
+        },
+    )
+    .await
+    .expect("changes");
+    let by_company = comparison::run(pool, &january(company.id))
+        .await
+        .expect("compares");
+    assert_eq!(by_company.comparison.recommendation, SimplesRegime::Hybrid);
+    let sources = by_company.input.settings.sources;
+    assert_eq!(sources.minimum_annual_gain, SettingSource::Company);
+    assert_eq!(sources.hybrid_base, SettingSource::Office);
+    assert_eq!(sources.sale_cfops, SettingSource::System);
+
+    // Both calculations keep the settings they used.
+    let stored = db::comparison::latest_comparison(pool, company.id)
+        .await
+        .expect("reads")
+        .expect("stored");
+    assert_eq!(
+        stored.input["settings"]["values"]["minimum_annual_gain"],
+        "1000"
+    );
+    assert_eq!(
+        by_office.input.settings.values.minimum_annual_gain,
+        brl(dec!(3000))
+    );
+
+    // Going back to the office's choice is also a recorded change.
+    settings::change(pool, company_scope(&company), "Bruno", "mistake", |s| {
+        s.minimum_annual_gain = None;
+    })
+    .await
+    .expect("changes");
+    let effective = settings::effective(pool, &company).await.expect("reads");
+    assert_eq!(effective.values.minimum_annual_gain, brl(dec!(3000)));
+    let history = settings::history(pool, company_scope(&company))
+        .await
+        .expect("reads");
+    let reasons: Vec<&str> = history.iter().map(|h| h.reason.as_str()).collect();
+    assert_eq!(reasons, ["mistake", "client asked"]);
+    assert_eq!(history[1].changed_by, "Bruno");
+}
+
+#[tokio::test]
+async fn office_settings_reach_its_companies_only() {
+    let Some(env) = env().await else { return };
+    let pool = &env.pool;
+    let first = new_company(&env, COMPANY_CNPJ).await;
+    let sibling = db::companies::upsert_company(pool, first.office_id, CUSTOMER_CNPJ, "Other", "I")
+        .await
+        .expect("company");
+    let stranger = new_company(&env, COMPANY_CNPJ).await;
+    settings::change(pool, office_scope(&first), "Ana", "office policy", |s| {
+        s.hybrid_base = Some(HybridBase::ExcludingIcmsIss);
+    })
+    .await
+    .expect("changes");
+
+    for (company, expected) in [
+        (&first, HybridBase::ExcludingIcmsIss),
+        (&sibling, HybridBase::ExcludingIcmsIss),
+        (&stranger, HybridBase::FullAmount),
+    ] {
+        let effective = settings::effective(pool, company).await.expect("reads");
+        assert_eq!(effective.values.hybrid_base, expected);
+    }
+
+    // The database itself refuses a company under another office.
+    let mut conn = pool.acquire().await.expect("connection");
+    let crossed = db::settings::SettingsScope {
+        office_id: stranger.office_id,
+        company_id: Some(first.id),
+    };
+    db::settings::append(&mut conn, crossed, &serde_json::json!({}), "x", "y")
+        .await
+        .expect_err("company of another office");
+}
+
+#[tokio::test]
+async fn settings_changes_are_checked_and_never_lost() {
+    let Some(env) = env().await else { return };
+    let pool = &env.pool;
+    let company = new_company(&env, COMPANY_CNPJ).await;
+    let scope = company_scope(&company);
+
+    settings::change(pool, scope, "Ana", "  ", |s| {
+        s.sale_cfops = Some(SaleCfops::All);
+    })
+    .await
+    .expect_err("no reason");
+    settings::change(pool, scope, "Ana", "negative", |s| {
+        s.minimum_annual_gain = Some(brl(dec!(-1)));
+    })
+    .await
+    .expect_err("invalid value");
+    let unchanged = settings::change(pool, scope, "Ana", "nothing", |_| {})
+        .await
+        .expect("accepted");
+    assert_eq!(unchanged, None);
+    assert!(
+        settings::history(pool, scope)
+            .await
+            .expect("reads")
+            .is_empty()
+    );
+
+    // Two people change different settings at the same time: both changes survive.
+    let (a, b) = tokio::join!(
+        settings::change(pool, scope, "Ana", "base", |s| {
+            s.hybrid_base = Some(HybridBase::ExcludingIcmsIss);
+        }),
+        settings::change(pool, scope, "Bruno", "gain", |s| {
+            s.minimum_annual_gain = Some(brl(dec!(500)));
+        }),
+    );
+    a.expect("changes");
+    b.expect("changes");
+    let chosen = settings::chosen(pool, scope).await.expect("reads");
+    assert_eq!(chosen.hybrid_base, Some(HybridBase::ExcludingIcmsIss));
+    assert_eq!(chosen.minimum_annual_gain, Some(brl(dec!(500))));
+}
+
+#[tokio::test]
+async fn cfop_setting_applies_to_sales_and_to_the_rbt12() {
+    let Some(env) = env().await else { return };
+    let pool = &env.pool;
+    load_test_rules(pool).await;
+    let company = new_company(&env, COMPANY_CNPJ).await;
+    reference_month(pool, company.id).await;
+    // A shipment for repair in the month, and one inside the RBT12 window.
+    for (day, total) in [
+        (date(2090, 1, 20), dec!(8000)),
+        (date(2089, 5, 10), dec!(90000)),
+    ] {
+        let shipment = Doc {
+            cfop: "5915",
+            ..sale(day, total, None)
+        };
+        insert(pool, company.id, &shipment).await;
+    }
+    insert(
+        pool,
+        company.id,
+        &sale(date(2089, 5, 11), dec!(60000), None),
+    )
+    .await;
+
+    let everything = comparison::run(pool, &january(company.id))
+        .await
+        .expect("compares");
+    let input = &everything.input.aggregation.input;
+    assert_eq!(input.sales_to_individuals, brl(dec!(13000)));
+    assert_eq!(input.rbt12, brl(dec!(150000)));
+
+    settings::change(pool, company_scope(&company), "Ana", "real sales", |s| {
+        s.sale_cfops = Some(SaleCfops::Only(
+            ["5102", "6102"]
+                .map(|c| SaleCfop::try_from(c.to_owned()).expect("CFOP"))
+                .into(),
+        ));
+    })
+    .await
+    .expect("changes");
+    let filtered = comparison::run(pool, &january(company.id))
+        .await
+        .expect("compares");
+    let aggregation = &filtered.input.aggregation;
+    assert_eq!(aggregation.input.sales_to_individuals, brl(dec!(5000)));
+    assert_eq!(aggregation.input.rbt12, brl(dec!(60000)));
+    assert_eq!(
+        aggregation.summary.excluded_revenue_by_cfop.get("5915"),
+        Some(&brl(dec!(8000)))
+    );
+}
+
+#[tokio::test]
+async fn hybrid_base_setting_reaches_the_calculation() {
+    let Some(env) = env().await else { return };
+    let company = reference_company(&env).await;
+    settings::change(
+        &env.pool,
+        company_scope(&company),
+        "Ana",
+        "own reading of the law",
+        |s| s.hybrid_base = Some(HybridBase::ExcludingIcmsIss),
+    )
+    .await
+    .expect("changes");
+
+    let outcome = comparison::run(&env.pool, &january(company.id))
+        .await
+        .expect("compares");
+    // Same value as crates/engine/tests/settings.rs.
+    assert_eq!(
+        outcome
+            .comparison
+            .result(SimplesRegime::Hybrid, Scenario::FinalConsumer),
+        Some(brl(dec!(2755.20)))
+    );
+}
+
+#[tokio::test]
+async fn past_invoices_decide_a_coming_semester() {
+    let Some(env) = env().await else { return };
+    let pool = &env.pool;
+    load_test_rules(pool).await;
+    let company = new_company(&env, COMPANY_CNPJ).await;
+    let day = date(2089, 6, 15);
+    insert(
+        pool,
+        company.id,
+        &sale(day, dec!(100000), Some(("cnpj", CUSTOMER_CNPJ))),
+    )
+    .await;
+    // R$ 60,000 of purchases with R$ 540 of test CBS: R$ 6,240 at the rates in force.
+    insert(
+        pool,
+        company.id,
+        &Doc {
+            direction: "inbound",
+            cbs: dec!(540),
+            issuer: SUPPLIER_CNPJ,
+            issuer_crt: Some(3),
+            ..sale(day, dec!(60000), Some(("cnpj", COMPANY_CNPJ)))
+        },
+    )
+    .await;
+    let mut payload = RecalculationPayload {
+        company_id: company.id,
+        period_from: date(2089, 1, 1),
+        period_to: date(2089, 12, 31),
+        rules_on: None,
+    };
+
+    let error = comparison::run(pool, &payload)
+        .await
+        .expect_err("2089 only has test rates");
+    assert!(error.to_string().contains("rules_on"), "{error}");
+
+    payload.rules_on = Some(date(2090, 7, 1));
+    let outcome = comparison::run(pool, &payload).await.expect("compares");
+    let aggregation = &outcome.input.aggregation;
+    assert_eq!(outcome.rules_version, TEST_RULES);
+    assert_eq!(outcome.input.rules_on, date(2090, 7, 1));
+    assert_eq!(aggregation.input.cbs_ibs_credits, brl(dec!(6240)));
+    assert_eq!(aggregation.summary.converted_credits, brl(dec!(6240)));
+    // The RBT12 is the last twelve months, which end with the period.
+    assert_eq!(aggregation.input.rbt12, brl(dec!(100000)));
+    // Twelve months of invoices: the gain is already yearly.
+    assert_eq!(
+        outcome.comparison.annual_gain,
+        outcome.comparison.hybrid_gain()
+    );
+
+    payload.rules_on = Some(date(2088, 1, 1));
+    comparison::run(pool, &payload)
+        .await
+        .expect_err("rules before the invoices");
 }

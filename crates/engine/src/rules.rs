@@ -40,12 +40,23 @@ impl Annex {
     }
 }
 
-/// CBS and IBS shares of the DAS ("partilha"). The other shares (IRPJ, CSLL, CPP, ICMS, ISS)
-/// are not used by any Phase 1 calculation and are left out of the model for now.
+/// Shares of the DAS ("partilha") that Phase 1 uses. The others (IRPJ, CSLL, CPP, IPI) are not
+/// used by any calculation and are left out of the model for now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Apportionment {
     pub cbs: Fraction,
     pub ibs: Fraction,
+    /// ICMS (Annexes I and II) or ISS (III to V). `None` when the rule set does not have it;
+    /// only needed by [`HybridBase::ExcludingIcmsIss`](crate::settings::HybridBase).
+    #[serde(default)]
+    pub icms_iss: Option<Fraction>,
+}
+
+/// CBS and IBS rates of the standard regime on a date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CbsIbsRates {
+    pub cbs: TaxRate,
+    pub ibs: TaxRate,
 }
 
 impl Apportionment {
@@ -82,6 +93,13 @@ pub struct Rules {
 }
 
 impl Rules {
+    pub fn cbs_ibs_rates(&self) -> CbsIbsRates {
+        CbsIbsRates {
+            cbs: self.cbs_rate,
+            ibs: self.ibs_rate,
+        }
+    }
+
     /// `t_CBS + t_IBS`.
     pub fn total_rate(&self) -> Result<TaxRate, CalcError> {
         self.cbs_rate.checked_add(self.ibs_rate)

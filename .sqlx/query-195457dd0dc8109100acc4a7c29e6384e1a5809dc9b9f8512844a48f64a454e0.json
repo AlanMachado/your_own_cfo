@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT annex, number, rbt12_limit, nominal_rate, deduction, cbs_share, ibs_share\n             FROM simples_bracket\n            WHERE rule_set_version = $1\n            ORDER BY annex, number",
+  "query": "SELECT annex, number, rbt12_limit, nominal_rate, deduction, cbs_share, ibs_share,\n                  icms_iss_share\n             FROM simples_bracket\n            WHERE rule_set_version = $1\n            ORDER BY annex, number",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,17 @@
             "name": "ibs_share"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "icms_iss_share",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "simples_bracket",
+            "name": "icms_iss_share"
+          }
+        }
       }
     ],
     "parameters": {
@@ -93,8 +104,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "aaa5272e75f9bee6d65d349fd6a252456e88cc947a2b48749b79193daff12353"
+  "hash": "195457dd0dc8109100acc4a7c29e6384e1a5809dc9b9f8512844a48f64a454e0"
 }

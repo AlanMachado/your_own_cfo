@@ -24,6 +24,12 @@ pub enum CalcError {
 
     #[error("there are no sales in the period")]
     NoSales,
+
+    #[error("annex {annex:?}, bracket {bracket}: the rules have no ICMS/ISS share of the DAS")]
+    MissingIcmsIssShare { annex: Annex, bracket: u8 },
+
+    #[error("invalid setting {field}: {reason}")]
+    InvalidSetting { field: &'static str, reason: String },
 }
 
 impl CalcError {
@@ -36,6 +42,8 @@ impl CalcError {
             CalcError::Rbt12AboveBrackets(_) => "RBT12_ABOVE_BRACKETS",
             CalcError::NegativeValue { .. } => "NEGATIVE_VALUE",
             CalcError::NoSales => "NO_SALES",
+            CalcError::MissingIcmsIssShare { .. } => "MISSING_ICMS_ISS_SHARE",
+            CalcError::InvalidSetting { .. } => "INVALID_SETTING",
         }
     }
 }

@@ -29,9 +29,14 @@ pub struct NewDocument {
     pub iss: Decimal,
     pub cbs: Decimal,
     pub ibs: Decimal,
+    pub pis: Decimal,
+    pub cofins: Decimal,
+    /// The invoice has the CBS and IBS totals, even if they are zero.
+    pub cbs_ibs_informed: bool,
     pub simples_cbs: Decimal,
     pub simples_ibs: Decimal,
-    pub cfops: Vec<String>,
+    /// Revenue of each CFOP. Empty for documents that do not use CFOPs (NFS-e).
+    pub revenue_by_cfop: Vec<(String, Decimal)>,
     pub xml_key: String,
     pub xml_sha256: String,
     pub keep_until: NaiveDate,
@@ -57,7 +62,7 @@ pub struct NewCancellation {
     pub import_batch_id: Option<Uuid>,
 }
 
-/// Inserts the document and its installments. Returns `false` when the document already
+/// Inserts the document, its revenue by CFOP and its installments. Returns `false` when the document already
 /// existed (same company and access key), in which case nothing is written.
 ///
 /// A document whose cancellation arrived earlier is stored already cancelled.
@@ -72,9 +77,10 @@ pub async fn insert_document(
              (company_id, access_key, direction, doc_type, issued_at, issuer_cnpj, issuer_crt,
               recipient_tax_id, recipient_kind, total, icms, iss, cbs, ibs,
               xml_key, xml_sha256, keep_until, import_batch_id,
-              purpose, revenue, issuer_ibs_cbs_regime, simples_cbs, simples_ibs, cfops, cancelled)
+              purpose, revenue, issuer_ibs_cbs_regime, simples_cbs, simples_ibs,
+              pis, cofins, cbs_ibs_informed, cancelled)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                   $21, $22, $23, $24, $25, $26,
+                   $21, $22, $23, $24, $25, $26, $27, $28,
                    EXISTS (SELECT 1 FROM cancellation_event
                             WHERE company_id = $19 AND access_key = $20))
            ON CONFLICT (company_id, access_key) DO NOTHING"#,
@@ -103,7 +109,9 @@ pub async fn insert_document(
         doc.issuer_ibs_cbs_regime,
         doc.simples_cbs,
         doc.simples_ibs,
-        &doc.cfops
+        doc.pis,
+        doc.cofins,
+        doc.cbs_ibs_informed
     )
     .execute(&mut *conn)
     .await?
@@ -111,6 +119,18 @@ pub async fn insert_document(
         == 1;
 
     if inserted {
+        for (cfop, revenue) in &doc.revenue_by_cfop {
+            sqlx::query!(
+                "INSERT INTO fiscal_document_cfop (company_id, access_key, cfop, revenue)
+                 VALUES ($1, $2, $3, $4)",
+                doc.company_id,
+                doc.access_key,
+                cfop,
+                revenue
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
         for i in installments {
             sqlx::query!(
                 "INSERT INTO installment (company_id, access_key, number, due_date, amount)

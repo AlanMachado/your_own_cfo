@@ -1,0 +1,354 @@
+//! What the accountant decides for each client (RN-14).
+//!
+//! The law is not here: rates, brackets and dates come from [`Rules`](crate::Rules) and are the
+//! same for everyone. A setting is a closed choice between interpretations or business
+//! criteria, never a free formula, so every option is covered by tests.
+//!
+//! Each value comes from the first layer that defines it: company, office, system default.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::CalcError;
+use crate::values::{Money, TaxRate};
+
+/// Whether the ICMS and ISS paid inside the DAS leave the hybrid regime's CBS and IBS base.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HybridBase {
+    /// CBS and IBS apply to the whole amount of the operation.
+    #[default]
+    FullAmount,
+    /// The ICMS and ISS shares of the DAS are taken out of the base first.
+    ExcludingIcmsIss,
+}
+
+/// How to treat purchases issued while CBS and IBS were only being tested.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestPeriodCredit {
+    /// Use the test amounts as they are. Understates the credit about ten times.
+    AsShown,
+    /// Bring the test amounts to the rates in force; no tax shown means no credit.
+    #[default]
+    Convert,
+    /// Convert, and estimate the credit of invoices that do not mention CBS and IBS.
+    ConvertAndEstimate,
+}
+
+/// Outbound CFOP: four digits, starting with 5 (same state), 6 (other state) or 7 (abroad).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct SaleCfop(String);
+
+impl SaleCfop {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for SaleCfop {
+    type Error = CalcError;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let valid = value.len() == 4
+            && value.bytes().all(|b| b.is_ascii_digit())
+            && matches!(value.as_bytes()[0], b'5'..=b'7');
+        if valid {
+            Ok(SaleCfop(value))
+        } else {
+            Err(CalcError::InvalidSetting {
+                field: "sale_cfops",
+                reason: format!("{value:?} is not a four-digit outbound CFOP"),
+            })
+        }
+    }
+}
+
+impl From<SaleCfop> for String {
+    fn from(cfop: SaleCfop) -> String {
+        cfop.0
+    }
+}
+
+/// Which CFOPs count as a sale, on invoices the company issues.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaleCfops {
+    #[default]
+    All,
+    Only(BTreeSet<SaleCfop>),
+}
+
+impl SaleCfops {
+    pub fn allows(&self, cfop: &str) -> bool {
+        match self {
+            SaleCfops::All => true,
+            SaleCfops::Only(allowed) => allowed.iter().any(|c| c.as_str() == cfop),
+        }
+    }
+}
+
+/// Every setting with its final value, as used by a calculation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub hybrid_base: HybridBase,
+    pub sale_cfops: SaleCfops,
+    pub test_period_credit: TestPeriodCredit,
+    /// Credit assumed for Simples suppliers' test-period invoices, over the invoice total.
+    /// Only used by [`TestPeriodCredit::ConvertAndEstimate`].
+    pub simples_supplier_credit_rate: TaxRate,
+    /// Smallest yearly gain that justifies recommending the hybrid regime.
+    pub minimum_annual_gain: Money,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            hybrid_base: HybridBase::default(),
+            sale_cfops: SaleCfops::default(),
+            test_period_credit: TestPeriodCredit::default(),
+            simples_supplier_credit_rate: TaxRate::ZERO,
+            minimum_annual_gain: Money::ZERO,
+        }
+    }
+}
+
+/// The choices made at one layer. `None` inherits from the layer above.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettingsOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hybrid_base: Option<HybridBase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sale_cfops: Option<SaleCfops>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub test_period_credit: Option<TestPeriodCredit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simples_supplier_credit_rate: Option<TaxRate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_annual_gain: Option<Money>,
+}
+
+impl SettingsOverride {
+    /// Replaces the choices that `newer` makes and keeps the others.
+    pub fn merge(&mut self, newer: SettingsOverride) {
+        fn replace<T>(current: &mut Option<T>, newer: Option<T>) {
+            if newer.is_some() {
+                *current = newer;
+            }
+        }
+        replace(&mut self.hybrid_base, newer.hybrid_base);
+        replace(&mut self.sale_cfops, newer.sale_cfops);
+        replace(&mut self.test_period_credit, newer.test_period_credit);
+        replace(
+            &mut self.simples_supplier_credit_rate,
+            newer.simples_supplier_credit_rate,
+        );
+        replace(&mut self.minimum_annual_gain, newer.minimum_annual_gain);
+    }
+
+    /// Checks what the types alone cannot guarantee.
+    pub fn validate(&self) -> Result<(), CalcError> {
+        if let Some(SaleCfops::Only(allowed)) = &self.sale_cfops
+            && allowed.is_empty()
+        {
+            return Err(CalcError::InvalidSetting {
+                field: "sale_cfops",
+                reason: "the list is empty, so no invoice would count as a sale".into(),
+            });
+        }
+        if let Some(gain) = self.minimum_annual_gain {
+            gain.ensure_non_negative("minimum_annual_gain")?;
+        }
+        Ok(())
+    }
+}
+
+/// Layer that defined a setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingSource {
+    System,
+    Office,
+    Company,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingSources {
+    pub hybrid_base: SettingSource,
+    pub sale_cfops: SettingSource,
+    pub test_period_credit: SettingSource,
+    pub simples_supplier_credit_rate: SettingSource,
+    pub minimum_annual_gain: SettingSource,
+}
+
+/// The settings a company ends up with, and where each one came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedSettings {
+    pub values: Settings,
+    pub sources: SettingSources,
+}
+
+impl ResolvedSettings {
+    pub fn resolve(office: &SettingsOverride, company: &SettingsOverride) -> Self {
+        fn pick<T: Clone>(
+            company: &Option<T>,
+            office: &Option<T>,
+            system: T,
+        ) -> (T, SettingSource) {
+            match (company, office) {
+                (Some(value), _) => (value.clone(), SettingSource::Company),
+                (None, Some(value)) => (value.clone(), SettingSource::Office),
+                (None, None) => (system, SettingSource::System),
+            }
+        }
+        let system = Settings::default();
+        let (hybrid_base, hybrid_base_source) = pick(
+            &company.hybrid_base,
+            &office.hybrid_base,
+            system.hybrid_base,
+        );
+        let (sale_cfops, sale_cfops_source) =
+            pick(&company.sale_cfops, &office.sale_cfops, system.sale_cfops);
+        let (test_period_credit, test_period_credit_source) = pick(
+            &company.test_period_credit,
+            &office.test_period_credit,
+            system.test_period_credit,
+        );
+        let (simples_supplier_credit_rate, simples_supplier_credit_rate_source) = pick(
+            &company.simples_supplier_credit_rate,
+            &office.simples_supplier_credit_rate,
+            system.simples_supplier_credit_rate,
+        );
+        let (minimum_annual_gain, minimum_annual_gain_source) = pick(
+            &company.minimum_annual_gain,
+            &office.minimum_annual_gain,
+            system.minimum_annual_gain,
+        );
+        ResolvedSettings {
+            values: Settings {
+                hybrid_base,
+                sale_cfops,
+                test_period_credit,
+                simples_supplier_credit_rate,
+                minimum_annual_gain,
+            },
+            sources: SettingSources {
+                hybrid_base: hybrid_base_source,
+                sale_cfops: sale_cfops_source,
+                test_period_credit: test_period_credit_source,
+                simples_supplier_credit_rate: simples_supplier_credit_rate_source,
+                minimum_annual_gain: minimum_annual_gain_source,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    fn cfops(list: &[&str]) -> SaleCfops {
+        SaleCfops::Only(
+            list.iter()
+                .map(|c| SaleCfop::try_from((*c).to_owned()).expect("valid CFOP"))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn each_setting_comes_from_the_closest_layer() {
+        let office = SettingsOverride {
+            sale_cfops: Some(cfops(&["5102"])),
+            minimum_annual_gain: Some(Money::new(dec!(1200))),
+            ..SettingsOverride::default()
+        };
+        let company = SettingsOverride {
+            // A company can go back to "all" even when the office has a list.
+            sale_cfops: Some(SaleCfops::All),
+            ..SettingsOverride::default()
+        };
+
+        let resolved = ResolvedSettings::resolve(&office, &company);
+
+        assert_eq!(resolved.values.sale_cfops, SaleCfops::All);
+        assert_eq!(resolved.sources.sale_cfops, SettingSource::Company);
+        assert_eq!(resolved.values.minimum_annual_gain, Money::new(dec!(1200)));
+        assert_eq!(resolved.sources.minimum_annual_gain, SettingSource::Office);
+        assert_eq!(resolved.values.hybrid_base, HybridBase::FullAmount);
+        assert_eq!(resolved.sources.hybrid_base, SettingSource::System);
+    }
+
+    #[test]
+    fn merge_changes_only_what_is_given() {
+        let mut current = SettingsOverride {
+            hybrid_base: Some(HybridBase::ExcludingIcmsIss),
+            minimum_annual_gain: Some(Money::new(dec!(100))),
+            ..SettingsOverride::default()
+        };
+        current.merge(SettingsOverride {
+            minimum_annual_gain: Some(Money::new(dec!(200))),
+            sale_cfops: Some(SaleCfops::All),
+            ..SettingsOverride::default()
+        });
+        assert_eq!(current.hybrid_base, Some(HybridBase::ExcludingIcmsIss));
+        assert_eq!(current.minimum_annual_gain, Some(Money::new(dec!(200))));
+        assert_eq!(current.sale_cfops, Some(SaleCfops::All));
+        assert_eq!(current.test_period_credit, None);
+    }
+
+    #[test]
+    fn json_round_trip_keeps_only_what_was_chosen() {
+        let chosen = SettingsOverride {
+            hybrid_base: Some(HybridBase::ExcludingIcmsIss),
+            sale_cfops: Some(cfops(&["6102", "5102"])),
+            simples_supplier_credit_rate: Some(TaxRate::new(dec!(0.012)).expect("rate")),
+            ..SettingsOverride::default()
+        };
+        let json = serde_json::to_value(&chosen).expect("serializes");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "hybrid_base": "excluding_icms_iss",
+                "sale_cfops": { "only": ["5102", "6102"] },
+                "simples_supplier_credit_rate": "0.012",
+            })
+        );
+        let back: SettingsOverride = serde_json::from_value(json).expect("deserializes");
+        assert_eq!(back, chosen);
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_invalid_values() {
+        for json in [
+            r#"{"cbs_rate":"0.05"}"#,
+            r#"{"hybrid_base":"something_else"}"#,
+            r#"{"sale_cfops":{"only":["1102"]}}"#,
+            r#"{"sale_cfops":{"only":["5.102"]}}"#,
+            r#"{"simples_supplier_credit_rate":"2"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<SettingsOverride>(json).is_err(),
+                "{json}"
+            );
+        }
+        let empty_list = SettingsOverride {
+            sale_cfops: Some(cfops(&[])),
+            ..SettingsOverride::default()
+        };
+        assert_eq!(
+            empty_list.validate().expect_err("empty list").code(),
+            "INVALID_SETTING"
+        );
+        let negative = SettingsOverride {
+            minimum_annual_gain: Some(Money::new(dec!(-1))),
+            ..SettingsOverride::default()
+        };
+        assert_eq!(
+            negative.validate().expect_err("negative gain").code(),
+            "NEGATIVE_VALUE"
+        );
+    }
+}

@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["std"] }
-engine = { version = "0.1.0", path = "../engine" }
+engine = { version = "0.2.0", path = "../engine" }
 quick-xml = "0.43.0"
 rust_decimal = "1.43.0"
 thiserror = "2.0.21"

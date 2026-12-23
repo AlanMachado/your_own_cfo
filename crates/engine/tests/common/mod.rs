@@ -1,7 +1,10 @@
 #![allow(dead_code)]
 
+use std::num::NonZeroU32;
+
 use engine::{
-    Annex, Apportionment, ComparisonInput, Fraction, Money, Rules, SimplesBracket, TaxRate,
+    Annex, Apportionment, ComparisonInput, Fraction, Money, PeriodLength, Rules, SimplesBracket,
+    TaxRate,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -39,6 +42,7 @@ pub fn rules_2027() -> Rules {
                 apportionment: Apportionment {
                     cbs: fraction_pct(dec!(15.33)),
                     ibs: fraction_pct(dec!(0.17)),
+                    icms_iss: Some(fraction_pct(dec!(34))),
                 },
             },
             SimplesBracket {
@@ -50,6 +54,7 @@ pub fn rules_2027() -> Rules {
                 apportionment: Apportionment {
                     cbs: fraction_pct(dec!(15.33)),
                     ibs: fraction_pct(dec!(0.17)),
+                    icms_iss: Some(fraction_pct(dec!(34))),
                 },
             },
         ],
@@ -60,6 +65,7 @@ pub fn rules_2027() -> Rules {
 /// R$ 10,000 in sales and R$ 6,000 in purchases with R$ 630 of CBS and IBS shown.
 pub fn reference_input(to_individuals: Decimal, to_standard_regime: Decimal) -> ComparisonInput {
     ComparisonInput {
+        period: PeriodLength::Months(NonZeroU32::MIN),
         annex: Annex::I,
         rbt12: brl(dec!(120000)),
         sales_to_individuals: brl(to_individuals),

@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT effective_from, effective_to, cbs_rate, ibs_rate\n             FROM rule_set WHERE test_rates ORDER BY effective_from",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "effective_from",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "effective_from"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "effective_to",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "effective_to"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "cbs_rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "cbs_rate"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "ibs_rate",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "ibs_rate"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "3370eb5e0c15cd4f9d8fef862ab5b80d351e5ddfccb68a00b5d38ad6485f25cb"
+}

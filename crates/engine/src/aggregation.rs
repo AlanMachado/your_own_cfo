@@ -1,17 +1,18 @@
-//! Turns a period's invoices into the comparison input (RN-04, RN-05, RN-10).
+//! Turns a period's invoices into the comparison input (RN-04, RN-05, RN-10, RN-14).
 //!
-//! Pure: the caller loads the invoices (already without cancelled ones) and the
-//! accountant's customer classification, and passes them in.
+//! Pure: the caller loads the invoices (already without cancelled ones), the accountant's
+//! customer classification and the settings, and passes them in.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::comparison::ComparisonInput;
+use crate::comparison::{ComparisonInput, PeriodLength};
 use crate::error::CalcError;
-use crate::rules::Annex;
-use crate::values::{Fraction, Money};
+use crate::rules::{Annex, CbsIbsRates, Rules};
+use crate::settings::{SaleCfops, Settings, TestPeriodCredit};
+use crate::values::{Fraction, Money, TaxRate};
 
 /// CRT ("Código de Regime Tributário") values that matter for credit (RN-05).
 pub const CRT_SIMPLES: i16 = 1;
@@ -35,6 +36,22 @@ pub struct Sale {
     /// Gross revenue of the invoice.
     pub amount: Money,
     pub buyer: Buyer,
+    /// The same revenue split by CFOP. Empty when the CFOP is unknown or is not the
+    /// company's (an invoice issued by the buyer): the CFOP setting does not apply then.
+    pub by_cfop: Vec<(String, Money)>,
+}
+
+impl Sale {
+    /// Revenue that counts as a sale under the CFOP setting. `None` when nothing does.
+    fn counted(&self, cfops: &SaleCfops) -> Option<Money> {
+        let allowed = || self.by_cfop.iter().filter(|(cfop, _)| cfops.allows(cfop));
+        match allowed().count() {
+            0 if !self.by_cfop.is_empty() => None,
+            // The invoice total is more reliable than the sum of its items.
+            n if n == self.by_cfop.len() => Some(self.amount),
+            _ => Some(allowed().map(|(_, amount)| *amount).sum()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +68,16 @@ pub struct Purchase {
     pub supplier_crt: Option<i16>,
     /// Supplier's `tpRegimeIBSCBS`.
     pub supplier_ibs_cbs_regime: Option<i16>,
+    /// The CBS and IBS rates being tested when the invoice was issued; `None` when the
+    /// taxes were already being collected.
+    pub test_rates: Option<CbsIbsRates>,
+    /// The invoice has the CBS and IBS group, even if the amounts are zero.
+    pub cbs_ibs_informed: bool,
+    /// Products, services and charges net of discounts, without IPI and ICMS-ST.
+    pub net_amount: Money,
+    pub icms: Money,
+    pub pis: Money,
+    pub cofins: Money,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,35 +89,101 @@ enum Credit {
     None,
 }
 
+/// How a credit was found, for the report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CreditOrigin {
+    Shown,
+    /// Test amounts brought to the rates in force.
+    Converted,
+    Estimated,
+}
+
+/// What a purchase's credit depends on besides the invoice.
+#[derive(Clone, Copy, Debug)]
+struct CreditPolicy {
+    test_period: TestPeriodCredit,
+    simples_supplier_rate: TaxRate,
+    rates: CbsIbsRates,
+    total_rate: TaxRate,
+}
+
 impl Purchase {
     /// Credit of a purchase (RN-05): what the supplier's own regime allows.
-    fn credit(&self) -> Credit {
+    fn credit(&self, policy: &CreditPolicy) -> (Credit, CreditOrigin) {
         let hybrid = self.supplier_ibs_cbs_regime == Some(REGIME_HYBRID);
-        match self.supplier_crt {
-            Some(CRT_STANDARD_REGIME) => self.shown_credit(),
-            Some(CRT_SIMPLES | CRT_SIMPLES_ABOVE_SUBLIMIT) if hybrid => self.shown_credit(),
-            Some(CRT_SIMPLES | CRT_SIMPLES_ABOVE_SUBLIMIT) => self.simples_credit(),
-            _ => Credit::None,
+        let simples = matches!(
+            self.supplier_crt,
+            Some(CRT_SIMPLES | CRT_SIMPLES_ABOVE_SUBLIMIT)
+        );
+        let standard = self.supplier_crt == Some(CRT_STANDARD_REGIME) || (simples && hybrid);
+
+        let found = if standard {
+            self.shown_credit(policy)
+        } else if simples {
+            (self.simples_credit(), CreditOrigin::Shown)
+        } else {
+            (Credit::None, CreditOrigin::Shown)
+        };
+        let estimate = found.0 == Credit::None
+            && self.test_rates.is_some()
+            && policy.test_period == TestPeriodCredit::ConvertAndEstimate;
+        if !estimate {
+            return found;
+        }
+
+        // An invoice that informs zero CBS and IBS is exempt or zero-rated: nothing to estimate.
+        let credit = if standard && !self.cbs_ibs_informed {
+            let base = self.net_amount - self.icms - self.pis - self.cofins;
+            Credit::OnTop((base.max(Money::ZERO) * policy.total_rate).rounded())
+        } else if simples && !standard {
+            Credit::WithinTotal((self.total * policy.simples_supplier_rate).rounded())
+        } else {
+            Credit::None
+        };
+        match credit {
+            Credit::OnTop(value) | Credit::WithinTotal(value) if value.is_zero() => found,
+            Credit::None => found,
+            _ => (credit, CreditOrigin::Estimated),
         }
     }
 
     /// Credit to reverse when a purchase is returned. The company itself may issue the
     /// return, so the issuer's CRT says nothing about the supplier; the tax groups do,
-    /// because they mirror the original invoice.
-    fn returned_credit(&self) -> Credit {
+    /// because they mirror the original invoice. For the same reason, a return without
+    /// those groups cannot be estimated and reverses no credit.
+    fn returned_credit(&self, policy: &CreditPolicy) -> Credit {
         match self.simples_credit() {
-            Credit::None => self.shown_credit(),
+            Credit::None => self.shown_credit(policy).0,
             credit => credit,
         }
     }
 
-    fn shown_credit(&self) -> Credit {
+    fn shown_credit(&self, policy: &CreditPolicy) -> (Credit, CreditOrigin) {
         let shown = self.cbs + self.ibs;
         if shown.is_zero() {
-            Credit::None
-        } else {
-            Credit::OnTop(shown)
+            return (Credit::None, CreditOrigin::Shown);
         }
+        match self.converted(policy) {
+            Some(value) => (Credit::OnTop(value), CreditOrigin::Converted),
+            None => (Credit::OnTop(shown), CreditOrigin::Shown),
+        }
+    }
+
+    /// The test amounts at the rates in force. Keeps reduced rates, because the amounts
+    /// already carry the reduction.
+    fn converted(&self, policy: &CreditPolicy) -> Option<Money> {
+        let test = self
+            .test_rates
+            .filter(|_| policy.test_period != TestPeriodCredit::AsShown)?;
+        // An invoice issued near the end of the test may already carry the full rates, about
+        // ten times the test ones. Converting it would multiply a real amount.
+        let test_tax = self.total * test.cbs + self.total * test.ibs;
+        if self.cbs + self.ibs > test_tax + test_tax {
+            return None;
+        }
+        let cbs = self.cbs.at_rate(test.cbs, policy.rates.cbs)?;
+        let ibs = self.ibs.at_rate(test.ibs, policy.rates.ibs)?;
+        Some(cbs.rounded() + ibs.rounded())
     }
 
     fn simples_credit(&self) -> Credit {
@@ -125,6 +218,35 @@ pub struct PeriodInvoices {
     pub needs_review_count: u32,
 }
 
+impl PeriodInvoices {
+    /// Net revenue: counted sales less returns, never below zero, and how many invoices it
+    /// covers. Used for a computed RBT12, so it follows the same rules as the comparison.
+    pub fn net_revenue(&self, cfops: &SaleCfops) -> (Money, u32) {
+        let mut count = 0;
+        let mut total = Money::ZERO;
+        for amount in self.sales.iter().filter_map(|s| s.counted(cfops)) {
+            total = total + amount;
+            count += 1;
+        }
+        for sale_return in &self.sale_returns {
+            total = total - sale_return.amount;
+            count += 1;
+        }
+        (total.max(Money::ZERO), count)
+    }
+}
+
+/// The company, as far as the aggregation is concerned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompanyProfile {
+    pub annex: Annex,
+    pub rbt12: Money,
+    /// CNPJ customers the accountant marked as paying IBS and CBS in the DAS.
+    pub simples_customers: HashSet<String>,
+    /// Every CNPJ customer the accountant classified, whatever the regime.
+    pub classified_customers: HashSet<String>,
+}
+
 /// How each part of the comparison input came out of the invoices, for the screen and
 /// the report.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,6 +257,10 @@ pub struct AggregationSummary {
     pub sales_to_simples_count: u32,
     /// CNPJ sales counted as standard regime only because nobody classified the customer.
     pub assumed_standard_count: u32,
+    /// Revenue left out by the CFOP setting (RN-14), by CFOP.
+    pub excluded_revenue_by_cfop: BTreeMap<String, Money>,
+    /// Sales counted in full because their CFOP is unknown, although the setting has a list.
+    pub sales_without_cfop_count: u32,
     pub sale_returns_count: u32,
     /// Returns above the period's sales to the same kind of buyer, not deducted here.
     pub undeducted_sale_returns: Money,
@@ -147,6 +273,10 @@ pub struct AggregationSummary {
     pub standard_suppliers_without_tax_count: u32,
     /// CRT 3 suppliers with a pending Simples option: their credit may change.
     pub pending_option_suppliers_count: u32,
+    /// Part of the credits that comes from test amounts brought to the rates in force.
+    pub converted_credits: Money,
+    /// Part of the credits that is only an estimate.
+    pub estimated_credits: Money,
     pub purchase_returns_count: u32,
     pub needs_review_count: u32,
 }
@@ -198,13 +328,21 @@ fn deduct(value: Money, deduction: Money) -> (Money, Money) {
 ///   other Simples suppliers give only what they owe in the DAS; the rest gives nothing.
 /// - Confidence (RN-10): a sale counts as classified when its regime comes from the invoice
 ///   itself (an individual) or from the accountant (a classified CNPJ).
+/// - Settings (RN-14): the accountant decides which CFOPs are sales and how to treat the
+///   credit of invoices issued while CBS and IBS were being tested.
 pub fn aggregate(
-    annex: Annex,
-    rbt12: Money,
+    company: &CompanyProfile,
+    period: PeriodLength,
     invoices: &PeriodInvoices,
-    simples_customers: &HashSet<String>,
-    classified_customers: &HashSet<String>,
+    rules: &Rules,
+    settings: &Settings,
 ) -> Result<Aggregation, CalcError> {
+    let policy = CreditPolicy {
+        test_period: settings.test_period_credit,
+        simples_supplier_rate: settings.simples_supplier_credit_rate,
+        rates: rules.cbs_ibs_rates(),
+        total_rate: rules.total_rate()?,
+    };
     let mut summary = AggregationSummary {
         needs_review_count: invoices.needs_review_count,
         ..AggregationSummary::default()
@@ -215,23 +353,38 @@ pub fn aggregate(
     let mut classified: u32 = 0;
 
     for sale in &invoices.sales {
-        sale.amount.ensure_non_negative("sale.amount")?;
+        for (cfop, amount) in &sale.by_cfop {
+            if !settings.sale_cfops.allows(cfop) {
+                let excluded = summary
+                    .excluded_revenue_by_cfop
+                    .entry(cfop.clone())
+                    .or_default();
+                *excluded = *excluded + *amount;
+            }
+        }
+        let Some(amount) = sale.counted(&settings.sale_cfops) else {
+            continue;
+        };
+        amount.ensure_non_negative("sale.amount")?;
         summary.sales_count += 1;
+        if sale.by_cfop.is_empty() && settings.sale_cfops != SaleCfops::All {
+            summary.sales_without_cfop_count += 1;
+        }
         match &sale.buyer {
             Buyer::Individual => {
-                to_individuals = to_individuals + sale.amount;
+                to_individuals = to_individuals + amount;
                 summary.sales_to_individuals_count += 1;
                 classified += 1;
             }
-            Buyer::Company { cnpj } if simples_customers.contains(cnpj) => {
-                to_simples = to_simples + sale.amount;
+            Buyer::Company { cnpj } if company.simples_customers.contains(cnpj) => {
+                to_simples = to_simples + amount;
                 summary.sales_to_simples_count += 1;
                 classified += 1;
             }
             Buyer::Company { cnpj } => {
-                to_standard = to_standard + sale.amount;
+                to_standard = to_standard + amount;
                 summary.sales_to_standard_regime_count += 1;
-                if classified_customers.contains(cnpj) {
+                if company.classified_customers.contains(cnpj) {
                     classified += 1;
                 } else {
                     summary.assumed_standard_count += 1;
@@ -248,7 +401,7 @@ pub fn aggregate(
         summary.sale_returns_count += 1;
         let sales = match &sale_return.buyer {
             Buyer::Individual => &mut to_individuals,
-            Buyer::Company { cnpj } if simples_customers.contains(cnpj) => &mut to_simples,
+            Buyer::Company { cnpj } if company.simples_customers.contains(cnpj) => &mut to_simples,
             Buyer::Company { .. } => &mut to_standard,
         };
         let (rest, undeducted) = deduct(*sales, sale_return.amount);
@@ -259,8 +412,19 @@ pub fn aggregate(
     let mut bought = PurchaseTotals::default();
     for purchase in &invoices.purchases {
         purchase.ensure_valid()?;
-        let credit = purchase.credit();
+        let (credit, origin) = purchase.credit(&policy);
         bought.add(purchase.total, credit);
+        if let Credit::OnTop(value) | Credit::WithinTotal(value) = credit {
+            match origin {
+                CreditOrigin::Shown => {}
+                CreditOrigin::Converted => {
+                    summary.converted_credits = summary.converted_credits + value;
+                }
+                CreditOrigin::Estimated => {
+                    summary.estimated_credits = summary.estimated_credits + value;
+                }
+            }
+        }
         match credit {
             Credit::OnTop(_) => summary.purchases_with_credit_count += 1,
             Credit::WithinTotal(_) => summary.purchases_with_simples_credit_count += 1,
@@ -278,7 +442,10 @@ pub fn aggregate(
     let mut returned = PurchaseTotals::default();
     for purchase_return in &invoices.purchase_returns {
         purchase_return.ensure_valid()?;
-        returned.add(purchase_return.total, purchase_return.returned_credit());
+        returned.add(
+            purchase_return.total,
+            purchase_return.returned_credit(&policy),
+        );
         summary.purchase_returns_count += 1;
     }
     let (with_credit, _) = deduct(bought.with_credit, returned.with_credit);
@@ -293,8 +460,9 @@ pub fn aggregate(
 
     Ok(Aggregation {
         input: ComparisonInput {
-            annex,
-            rbt12,
+            period,
+            annex: company.annex,
+            rbt12: company.rbt12,
             sales_to_individuals: to_individuals,
             sales_to_standard_regime: to_standard,
             sales_to_simples: to_simples,
@@ -310,7 +478,9 @@ pub fn aggregate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::SaleCfop;
     use rust_decimal_macros::dec;
+    use std::num::NonZeroU32;
 
     fn brl(v: Decimal) -> Money {
         Money::new(v)
@@ -328,6 +498,60 @@ mod tests {
         Sale {
             amount: brl(amount),
             buyer,
+            by_cfop: Vec::new(),
+        }
+    }
+
+    /// An invoice to a consumer with items under several CFOPs.
+    fn sale_by_cfop(items: &[(&str, Decimal)]) -> Sale {
+        Sale {
+            amount: items.iter().map(|(_, amount)| brl(*amount)).sum(),
+            buyer: Buyer::Individual,
+            by_cfop: items
+                .iter()
+                .map(|(cfop, amount)| ((*cfop).to_owned(), brl(*amount)))
+                .collect(),
+        }
+    }
+
+    fn rates(cbs: Decimal, ibs: Decimal) -> CbsIbsRates {
+        CbsIbsRates {
+            cbs: TaxRate::from_percent(cbs).expect("rate"),
+            ibs: TaxRate::from_percent(ibs).expect("rate"),
+        }
+    }
+
+    fn rules() -> Rules {
+        let in_force = rates(dec!(10.4), dec!(0.1));
+        Rules {
+            version: "test".into(),
+            effective_from: "2027-01-01".into(),
+            cbs_rate: in_force.cbs,
+            ibs_rate: in_force.ibs,
+            brackets: Vec::new(),
+        }
+    }
+
+    fn profile(simples: &[&str], classified: &[&str]) -> CompanyProfile {
+        CompanyProfile {
+            annex: Annex::I,
+            rbt12: Money::ZERO,
+            simples_customers: set(simples),
+            classified_customers: set(classified),
+        }
+    }
+
+    const MONTH: PeriodLength = PeriodLength::Months(NonZeroU32::MIN);
+
+    fn only(cfops: &[&str]) -> Settings {
+        Settings {
+            sale_cfops: SaleCfops::Only(
+                cfops
+                    .iter()
+                    .map(|c| SaleCfop::try_from((*c).to_owned()).expect("CFOP"))
+                    .collect(),
+            ),
+            ..Settings::default()
         }
     }
 
@@ -340,7 +564,11 @@ mod tests {
     }
 
     fn run(invoices: &PeriodInvoices) -> Aggregation {
-        aggregate(Annex::I, Money::ZERO, invoices, &set(&[]), &set(&[])).expect("aggregates")
+        run_with(invoices, &Settings::default())
+    }
+
+    fn run_with(invoices: &PeriodInvoices, settings: &Settings) -> Aggregation {
+        aggregate(&profile(&[], &[]), MONTH, invoices, &rules(), settings).expect("aggregates")
     }
 
     #[test]
@@ -354,11 +582,10 @@ mod tests {
             ],
             ..PeriodInvoices::default()
         };
-        let simples = set(&["22222222000191"]);
-        let classified = set(&["22222222000191", "33333333000191"]);
+        let company = profile(&["22222222000191"], &["22222222000191", "33333333000191"]);
 
-        let agg =
-            aggregate(Annex::I, Money::ZERO, &invoices, &simples, &classified).expect("aggregates");
+        let agg = aggregate(&company, MONTH, &invoices, &rules(), &Settings::default())
+            .expect("aggregates");
 
         assert_eq!(agg.input.sales_to_individuals, brl(dec!(100)));
         assert_eq!(agg.input.sales_to_simples, brl(dec!(300)));
@@ -484,8 +711,150 @@ mod tests {
             }],
             ..PeriodInvoices::default()
         };
-        let error = aggregate(Annex::I, Money::ZERO, &invoices, &set(&[]), &set(&[]))
-            .expect_err("rejected");
+        let error = aggregate(
+            &profile(&[], &[]),
+            MONTH,
+            &invoices,
+            &rules(),
+            &Settings::default(),
+        )
+        .expect_err("rejected");
         assert_eq!(error.code(), "NEGATIVE_VALUE");
+    }
+
+    #[test]
+    fn cfop_setting_leaves_out_shipments_and_bonus_items() {
+        let invoices = PeriodInvoices {
+            sales: vec![
+                sale_by_cfop(&[("5102", dec!(100))]),
+                // A sale with a bonus item, and a pure shipment.
+                sale_by_cfop(&[("5102", dec!(80)), ("5910", dec!(20))]),
+                sale_by_cfop(&[("5915", dec!(500))]),
+                // CFOP unknown: counted, and reported.
+                sale(dec!(7), Buyer::Individual),
+            ],
+            sale_returns: vec![sale(dec!(30), Buyer::Individual)],
+            ..PeriodInvoices::default()
+        };
+
+        let all = run(&invoices);
+        assert_eq!(all.input.sales_to_individuals, brl(dec!(677)));
+        assert!(all.summary.excluded_revenue_by_cfop.is_empty());
+        assert_eq!(all.summary.sales_without_cfop_count, 0);
+        assert_eq!(
+            invoices.net_revenue(&SaleCfops::All),
+            (brl(dec!(677)), 5),
+            "RBT12 uses the same revenue"
+        );
+
+        let settings = only(&["5102", "6102"]);
+        let filtered = run_with(&invoices, &settings);
+        assert_eq!(filtered.input.sales_to_individuals, brl(dec!(157)));
+        assert_eq!(filtered.summary.sales_count, 3);
+        assert_eq!(filtered.summary.sales_without_cfop_count, 1);
+        assert_eq!(
+            filtered.summary.excluded_revenue_by_cfop,
+            BTreeMap::from([
+                ("5910".to_owned(), brl(dec!(20))),
+                ("5915".to_owned(), brl(dec!(500))),
+            ])
+        );
+        assert_eq!(
+            invoices.net_revenue(&settings.sale_cfops),
+            (brl(dec!(157)), 4)
+        );
+    }
+
+    /// Purchase of R$ 1,000 issued during the test, with the test amounts.
+    fn test_period_purchase(crt: i16, cbs: Decimal, ibs: Decimal) -> Purchase {
+        Purchase {
+            cbs: brl(cbs),
+            ibs: brl(ibs),
+            test_rates: Some(rates(dec!(0.9), dec!(0.1))),
+            cbs_ibs_informed: !cbs.is_zero(),
+            net_amount: brl(dec!(1000)),
+            icms: brl(dec!(180)),
+            pis: brl(dec!(16.50)),
+            cofins: brl(dec!(76)),
+            ..purchase(dec!(1000), Some(crt))
+        }
+    }
+
+    #[test]
+    fn test_period_credit_follows_the_setting() {
+        use TestPeriodCredit::{AsShown, Convert, ConvertAndEstimate};
+        let shown = test_period_purchase(3, dec!(6.55), dec!(0.73));
+        let silent = test_period_purchase(3, dec!(0), dec!(0));
+        let zero_rated = Purchase {
+            cbs_ibs_informed: true,
+            ..silent.clone()
+        };
+        // Issued during the test but already at full rates.
+        let full_rates = test_period_purchase(3, dec!(75.66), dec!(0.73));
+        let simples = test_period_purchase(1, dec!(0), dec!(0));
+        let mei = test_period_purchase(4, dec!(0), dec!(0));
+        // 6.55 × 10.4 ÷ 0.9 = 75.69 and the IBS rate does not change.
+        // 727.50 × 10.5% = 76.39. 1,000 × 2% = 20.
+        let cases = [
+            (&shown, AsShown, dec!(7.28), dec!(0), dec!(0)),
+            (&shown, Convert, dec!(76.42), dec!(76.42), dec!(0)),
+            (
+                &shown,
+                ConvertAndEstimate,
+                dec!(76.42),
+                dec!(76.42),
+                dec!(0),
+            ),
+            (&silent, Convert, dec!(0), dec!(0), dec!(0)),
+            (
+                &silent,
+                ConvertAndEstimate,
+                dec!(76.39),
+                dec!(0),
+                dec!(76.39),
+            ),
+            (&zero_rated, ConvertAndEstimate, dec!(0), dec!(0), dec!(0)),
+            (&full_rates, Convert, dec!(76.39), dec!(0), dec!(0)),
+            (&simples, Convert, dec!(0), dec!(0), dec!(0)),
+            (&simples, ConvertAndEstimate, dec!(20), dec!(0), dec!(20)),
+            (&mei, ConvertAndEstimate, dec!(0), dec!(0), dec!(0)),
+        ];
+        for (bought, method, credits, converted, estimated) in cases {
+            let agg = run_with(
+                &PeriodInvoices {
+                    purchases: vec![bought.clone()],
+                    ..PeriodInvoices::default()
+                },
+                &Settings {
+                    test_period_credit: method,
+                    simples_supplier_credit_rate: TaxRate::from_percent(dec!(2)).expect("rate"),
+                    ..Settings::default()
+                },
+            );
+            let context = format!("{method:?} {bought:?}");
+            assert_eq!(agg.input.cbs_ibs_credits, brl(credits), "{context}");
+            assert_eq!(agg.summary.converted_credits, brl(converted), "{context}");
+            assert_eq!(agg.summary.estimated_credits, brl(estimated), "{context}");
+        }
+    }
+
+    #[test]
+    fn collected_taxes_are_never_converted_or_estimated() {
+        let bought = Purchase {
+            test_rates: None,
+            ..test_period_purchase(3, dec!(0), dec!(0))
+        };
+        let agg = run_with(
+            &PeriodInvoices {
+                purchases: vec![bought],
+                ..PeriodInvoices::default()
+            },
+            &Settings {
+                test_period_credit: TestPeriodCredit::ConvertAndEstimate,
+                ..Settings::default()
+            },
+        );
+        assert_eq!(agg.input.cbs_ibs_credits, Money::ZERO);
+        assert_eq!(agg.summary.standard_suppliers_without_tax_count, 1);
     }
 }

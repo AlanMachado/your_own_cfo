@@ -115,6 +115,18 @@ async fn imports_mixed_zip() {
     assert_eq!(nfe.direction, "outbound");
     assert_eq!(nfe.installments, 2);
     assert_eq!(nfe.keep_until.to_string(), "2032-12-31");
+    let day = |text: &str| text.parse().expect("timestamp");
+    let stored = db::comparison::period_documents(
+        &env.pool,
+        company.id,
+        day("2027-01-01T00:00:00-03:00"),
+        day("2027-02-01T00:00:00-03:00"),
+    )
+    .await
+    .expect("reads");
+    assert_eq!(stored.len(), 1, "the cancelled invoice is left out");
+    assert_eq!(stored[0].cfops, ["5102"]);
+    assert_eq!(stored[0].cfop_revenues, [stored[0].revenue]);
     assert!(
         env.store.exists(&nfe.xml_key).await.expect("head"),
         "original XML kept in storage"

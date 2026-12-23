@@ -4,4 +4,5 @@
 pub mod queue_loop;
 pub mod retention;
 pub mod safe_zip;
+pub mod settings;
 pub mod tasks;
