@@ -19,7 +19,7 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 | `bins/worker`: importação de ZIP de XMLs e comparador com as notas importadas | Prontos; relatório e expurgo ainda pendentes |
 | Configurações do contador, por escritório e por empresa | Prontas no banco e na linha de comando; tela ainda não iniciada |
 | Registro da decisão do contador, por empresa e semestre | Pronto no banco e na linha de comando; tela ainda não iniciada |
-| Tabelas legais validadas pelo contador | Pendente: só existe um arquivo de desenvolvimento **não validado** |
+| Regras legais de 2027, com os cinco anexos do Simples | Prontas em `rules/2027.1.json`; a validação é registrada com `validate-rules` quando o contador assinar o documento |
 | Caixa seguro, API, telas | Ainda não iniciados |
 
 ## Estrutura
@@ -34,9 +34,10 @@ crates/
 bins/
   worker/       consome a fila: import, recalculation, report, purge
 migrations/     SQL aplicado em ordem pelo worker
+rules/          regras legais, um arquivo JSON por versão
 fixtures/xml/   XMLs sintéticos para testes (nunca dados reais)
 dev/seaweedfs/  credenciais de desenvolvimento e criação do bucket
-dev/rules/      regras legais de desenvolvimento (não validadas)
+dev/rules/      alíquotas de teste de 2026, só para desenvolvimento
 ```
 
 A dependência entre crates segue um sentido só: `worker` → `db`, `storage`, `job-queue`, `nfe-parser` → `engine`. O `engine` não depende de nenhum outro crate do projeto.
@@ -53,7 +54,7 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
 
 ### Como o comparador usa as notas
 
-1. As regras legais (CBS, IBS e faixas do Simples) ficam no banco como um conjunto com vigência e fonte (`rule_set`), carregado de um arquivo JSON. Dois conjuntos não podem valer nas mesmas datas.
+1. As regras legais (CBS, IBS e faixas do Simples) ficam no banco como um conjunto com vigência e fonte (`rule_set`), carregado de um arquivo JSON. Dois conjuntos não podem valer nas mesmas datas. Veja "Como as regras legais são validadas".
 2. O job `recalculation` recebe `{"company_id", "period_from", "period_to"}` (datas inclusivas, horário de Brasília) e usa o conjunto de regras vigente no primeiro dia do período. Para decidir um semestre futuro com notas passadas, `rules_on` diz em que dia a opção passa a valer, e as regras desse dia são usadas.
 3. O RBT12 é o digitado na empresa. Sem ele, é a receita das notas importadas, menos as devoluções, em 12 meses. A partir de 2027, essa janela termina um mês antes: para março de 2027, vai de fevereiro de 2026 a janeiro de 2027. Quando `rules_on` é posterior ao período, são os 12 meses que terminam com ele.
 4. As notas do período, sem as canceladas, são separadas pela direção da mercadoria (`tpNF`) e pela finalidade (`finNFe`):
@@ -98,6 +99,17 @@ A lei é igual para todos e fica em `rule_set`. O que é interpretação ou crit
 - Cada cálculo guarda as configurações que usou e de onde veio cada uma. Mudar depois não altera os cálculos antigos.
 - O resultado mostra quanto do crédito foi convertido, quanto foi estimado e a receita excluída por CFOP.
 
+### Como as regras legais são validadas
+
+1. O arquivo entra com `load-rules`, sempre como **não validado**. O engine confere se as faixas estão em ordem e se as fatias não passam de 100%. Enquanto é rascunho, carregar de novo corrige o conteúdo.
+2. Quando o contador assina o documento de validação, `validate-rules` grava o nome dele e a data. A partir daí, o conteúdo daquela versão não muda mais (`RULE_SET_LOCKED`).
+3. Mudou a lei, ou apareceu um erro? Crie uma versão nova e carregue com `--replaces <versão antiga>`. A antiga sai de vigor, mas fica no banco, porque cálculos e decisões apontam para ela.
+
+O arquivo `rules/2027.1.json` tem os cinco anexos, com seis faixas cada:
+
+- **Teto do ISS:** na 5ª faixa dos Anexos III e IV, o ISS para em 5% da receita. O que sobra da alíquota efetiva é dividido com fatias próprias de CBS e IBS (RN-02).
+- **Sublimite:** acima de R$ 3,6 milhões de RBT12, o ICMS, o ISS e o IBS saem do DAS. O engine não calcula essa situação e recusa a comparação com `RBT12_ABOVE_SUBLIMIT`. O que fazer com essas empresas depende da resposta do contador.
+
 ### Como a decisão do contador é registrada
 
 O sistema recomenda, e quem decide é o contador (RN-16). Cada decisão guarda a empresa, o semestre, o regime escolhido, o cálculo em que ela se baseou, quem decidiu, quando e por quê.
@@ -115,7 +127,7 @@ O sistema recomenda, e quem decide é o contador (RN-16). Cada decisão guarda a
 
 Registrar a decisão aqui **não faz a opção pelo híbrido**. Ela continua sendo feita no Portal do Simples Nacional, dentro do prazo legal, que o sistema ainda não acompanha.
 
-Limitações atuais: devoluções não passam pelo filtro de CFOP; um período de 12 meses com algum mês sem notas não é apontado; empresas com menos de 14 meses, o sublimite de R$ 3,6 milhões e o teto de 5% do ISS ainda não são tratados.
+Limitações atuais: devoluções não passam pelo filtro de CFOP; um período de 12 meses com algum mês sem notas não é apontado; empresas com menos de 14 meses e empresas acima do sublimite de R$ 3,6 milhões ainda não são tratadas.
 
 ## Como rodar no Windows (PowerShell)
 
@@ -217,11 +229,17 @@ Os XMLs guardados podem ser vistos no navegador de arquivos do SeaweedFS, em htt
 
 ### 6. Comparar puro × híbrido
 
-Carregue os dois arquivos de regras de desenvolvimento, nesta ordem. Eles **não foram validados por um contador**, e o worker avisa isso em cada cálculo.
+Carregue as regras de 2027 e as alíquotas de teste. Enquanto a validação não for registrada, o worker avisa em cada cálculo que as regras **não foram validadas**.
 
 ```powershell
-cargo run -p worker -- load-rules --file dev/rules/dev-2027-annex-i-unvalidated.json
+cargo run -p worker -- load-rules --file rules/2027.1.json
 cargo run -p worker -- load-rules --file dev/rules/dev-2026-test-rates.json
+```
+
+Se o banco ainda tem as regras antigas de desenvolvimento, o primeiro comando responde `overlaps rule set dev-2027-annex-i-unvalidated`. Nesse caso, substitua:
+
+```powershell
+cargo run -p worker -- load-rules --file rules/2027.1.json --replaces dev-2027-annex-i-unvalidated
 ```
 
 O primeiro tem as regras de 2027, que começam em 01/03/2027 por causa do adiamento decidido no STF (ainda sem referendo do plenário). O segundo tem só as alíquotas de teste, que servem para ler as notas emitidas antes disso.
@@ -246,7 +264,13 @@ Sem `--now`, o `dev-compare` só coloca o job `recalculation` na fila para o wor
 docker compose exec postgres psql -U cfo -d cfo -c "select id, period_from, period_to, rules_version, rules_validated, result->>'recommendation' as recommendation, created_at from calculation order by created_at desc limit 5;"
 ```
 
-As regras de desenvolvimento só têm a 1ª faixa do Anexo I, ou seja, RBT12 de até R$ 180 mil. Acima disso, o cálculo falha com `RBT12_ABOVE_BRACKETS` até as tabelas reais serem carregadas.
+Troque o `--rbt12` para ver outras faixas: com `500000`, a empresa cai na 3ª, com alíquota efetiva de 6,728%, e o resultado passa a `139.91` contra `128.03`. O `effective_rate` do resultado mostra a faixa, a alíquota e as fatias usadas. Acima de `3600000`, a comparação é recusada.
+
+Com o documento assinado pelo contador em mãos, registre a validação. **Isso trava o conteúdo da versão**, então não use para testar:
+
+```powershell
+cargo run -p worker -- validate-rules --version 2027.1 --by "<nome e CRC do contador>" --on <data da assinatura, AAAA-MM-DD>
+```
 
 ### 7. Configurar como o contador
 

@@ -56,10 +56,24 @@ enum Command {
     Run,
     /// Apply pending migrations and exit.
     Migrate,
-    /// Load (or replace) a legal rule set from a JSON file.
+    /// Load a legal rule set from a JSON file, not validated.
     LoadRules {
         #[arg(long)]
         file: PathBuf,
+        /// Version this one takes the place of, when both cover the same dates.
+        #[arg(long)]
+        replaces: Option<String>,
+    },
+    /// Record that an accountant checked every number of a rule set. Its content is locked.
+    ValidateRules {
+        #[arg(long)]
+        version: String,
+        /// Name and CRC of the accountant.
+        #[arg(long)]
+        by: String,
+        /// Date of the signed document (YYYY-MM-DD).
+        #[arg(long)]
+        on: NaiveDate,
     },
     /// Import a local ZIP of XMLs for a company, creating the company if needed.
     DevImport {
@@ -230,11 +244,11 @@ async fn main() -> anyhow::Result<()> {
             annex,
             now,
         } => dev_import(pool, &cnpj, &zip, &name, &annex, now).await,
-        Command::LoadRules { file } => {
+        Command::LoadRules { file, replaces } => {
             let json = tokio::fs::read_to_string(&file)
                 .await
                 .with_context(|| format!("read {}", file.display()))?;
-            let set = comparison::load_rules(&pool, &json).await?;
+            let set = comparison::load_rules(&pool, &json, replaces.as_deref()).await?;
             let state = if set.validated {
                 "validated"
             } else {
@@ -245,6 +259,15 @@ async fn main() -> anyhow::Result<()> {
                 set.version,
                 set.brackets.len(),
                 set.effective_from
+            );
+            Ok(())
+        }
+        Command::ValidateRules { version, by, on } => {
+            let set = comparison::validate_rules(&pool, &version, &by, on).await?;
+            println!(
+                "rule set {} validated by {} on {on}; its content can no longer change",
+                set.version,
+                by.trim()
             );
             Ok(())
         }

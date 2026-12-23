@@ -193,10 +193,13 @@ impl Mul<Fraction> for TaxRate {
     }
 }
 
-/// Brazilian display format: `10,4%`.
+/// Brazilian display format: `10,4%`. Shows up to four decimal places; an effective rate can
+/// have many more, and the calculation uses them all.
 impl fmt::Display for TaxRate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let pct = (self.0 * Decimal::ONE_HUNDRED).normalize();
+        let pct = (self.0 * Decimal::ONE_HUNDRED)
+            .round_dp_with_strategy(4, RoundingStrategy::MidpointAwayFromZero)
+            .normalize();
         write!(f, "{}%", pct.to_string().replace('.', ","))
     }
 }
@@ -245,6 +248,14 @@ impl Fraction {
             self.0
                 .round_dp_with_strategy(decimal_places, RoundingStrategy::MidpointAwayFromZero),
         )
+    }
+}
+
+/// A part of a part never leaves the 0 to 1 range.
+impl Mul<Fraction> for Fraction {
+    type Output = Fraction;
+    fn mul(self, other: Fraction) -> Fraction {
+        Fraction(self.0 * other.0)
     }
 }
 

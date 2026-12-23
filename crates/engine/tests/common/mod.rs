@@ -32,6 +32,7 @@ pub fn rules_2027() -> Rules {
         effective_from: "2027-01-01".into(),
         cbs_rate: pct(dec!(10.4)),
         ibs_rate: pct(dec!(0.1)),
+        revenue_sublimit: None,
         brackets: vec![
             SimplesBracket {
                 annex: Annex::I,
@@ -44,6 +45,7 @@ pub fn rules_2027() -> Rules {
                     ibs: fraction_pct(dec!(0.17)),
                     icms_iss: Some(fraction_pct(dec!(34))),
                 },
+                iss_cap: None,
             },
             SimplesBracket {
                 annex: Annex::I,
@@ -56,6 +58,7 @@ pub fn rules_2027() -> Rules {
                     ibs: fraction_pct(dec!(0.17)),
                     icms_iss: Some(fraction_pct(dec!(34))),
                 },
+                iss_cap: None,
             },
         ],
     }

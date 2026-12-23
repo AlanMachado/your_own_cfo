@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rule_set SET replaced_by = $2\n                WHERE version = $1 AND (replaced_by IS NULL OR replaced_by = $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4a8490ef604ae36b8381ba44025332c5a66a9742a7a7d2431d8da07ba35a32d5"
+}

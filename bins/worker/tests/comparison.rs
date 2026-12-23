@@ -304,7 +304,7 @@ async fn overlapping_rule_set_is_refused() {
     other.effective_from = date(2090, 6, 1);
     other.effective_to = None;
 
-    let error = db::rules::save_rule_set(&env.pool, &other)
+    let error = db::rules::save_rule_set(&env.pool, &other, None)
         .await
         .expect_err("overlaps test-2090");
     assert_eq!(error.code(), "RULE_SET_OVERLAP");

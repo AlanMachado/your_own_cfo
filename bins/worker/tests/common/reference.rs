@@ -40,6 +40,7 @@ pub fn test_rules() -> RuleSet {
         cbs_share: dec!(0.1533),
         ibs_share: dec!(0.0017),
         icms_iss_share: Some(dec!(0.34)),
+        iss_cap: None,
     };
     RuleSet {
         version: TEST_RULES.into(),
@@ -49,6 +50,9 @@ pub fn test_rules() -> RuleSet {
         ibs_rate: dec!(0.001),
         legal_source: "integration tests only".into(),
         validated: false,
+        validated_by: None,
+        validated_on: None,
+        revenue_sublimit: None,
         test_rates: false,
         brackets: vec![
             bracket(1, dec!(180000), dec!(0.04), dec!(0)),
@@ -74,7 +78,9 @@ pub fn test_rates_2089() -> RuleSet {
 pub async fn load_test_rules(pool: &PgPool) {
     for set in [test_rules(), test_rates_2089()] {
         let json = serde_json::to_string(&set).expect("serializes");
-        comparison::load_rules(pool, &json).await.expect("loads");
+        comparison::load_rules(pool, &json, None)
+            .await
+            .expect("loads");
     }
 }
 

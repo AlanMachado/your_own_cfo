@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version FROM rule_set\n            WHERE version <> $1\n              AND version IS DISTINCT FROM $4\n              AND replaced_by IS NULL\n              AND effective_from <= coalesce($3, 'infinity'::date)\n              AND coalesce(effective_to, 'infinity'::date) >= $2\n            LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Date",
+        "Date",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e495d731813d99693c982975b548a5291d9bda704ae10469cee69e6f18b87a24"
+}

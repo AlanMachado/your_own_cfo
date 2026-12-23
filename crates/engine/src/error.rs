@@ -19,6 +19,17 @@ pub enum CalcError {
     #[error("RBT12 of {0} is above the annex's last bracket")]
     Rbt12AboveBrackets(Money),
 
+    /// ICMS, ISS and IBS leave the DAS above the sublimit, which the engine does not calculate.
+    #[error("RBT12 of {rbt12} is above the revenue sublimit of {sublimit}")]
+    Rbt12AboveSublimit { rbt12: Money, sublimit: Money },
+
+    #[error("invalid rules for annex {annex:?}, bracket {bracket}: {reason}")]
+    InvalidRules {
+        annex: Annex,
+        bracket: u8,
+        reason: &'static str,
+    },
+
     #[error("field {field} cannot be negative")]
     NegativeValue { field: &'static str },
 
@@ -40,6 +51,8 @@ impl CalcError {
             CalcError::FractionOutOfRange(_) => "FRACTION_OUT_OF_RANGE",
             CalcError::MissingRule { .. } => "MISSING_RULE",
             CalcError::Rbt12AboveBrackets(_) => "RBT12_ABOVE_BRACKETS",
+            CalcError::Rbt12AboveSublimit { .. } => "RBT12_ABOVE_SUBLIMIT",
+            CalcError::InvalidRules { .. } => "INVALID_RULES",
             CalcError::NegativeValue { .. } => "NEGATIVE_VALUE",
             CalcError::NoSales => "NO_SALES",
             CalcError::MissingIcmsIssShare { .. } => "MISSING_ICMS_ISS_SHARE",

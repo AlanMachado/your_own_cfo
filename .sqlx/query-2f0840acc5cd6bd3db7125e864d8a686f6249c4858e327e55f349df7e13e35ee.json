@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT validated, replaced_by FROM rule_set WHERE version = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "validated",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "validated"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "replaced_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "replaced_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "2f0840acc5cd6bd3db7125e864d8a686f6249c4858e327e55f349df7e13e35ee"
+}

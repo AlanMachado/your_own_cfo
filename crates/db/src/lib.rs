@@ -31,6 +31,15 @@ pub enum DbError {
 
     #[error("rule set {version} overlaps rule set {other} in force on the same dates")]
     RuleSetOverlap { version: String, other: String },
+
+    #[error("rule set {version} not found")]
+    RuleSetNotFound { version: String },
+
+    #[error("rule set {version} cannot change: {reason}")]
+    RuleSetLocked {
+        version: String,
+        reason: &'static str,
+    },
 }
 
 impl DbError {
@@ -41,6 +50,8 @@ impl DbError {
             DbError::Migration(_) => "MIGRATION_ERROR",
             DbError::NotFound { .. } => "NOT_FOUND",
             DbError::RuleSetOverlap { .. } => "RULE_SET_OVERLAP",
+            DbError::RuleSetNotFound { .. } => "RULE_SET_NOT_FOUND",
+            DbError::RuleSetLocked { .. } => "RULE_SET_LOCKED",
         }
     }
 }
