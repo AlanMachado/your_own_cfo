@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+pub mod reference;
+
 use db::PgPool;
 use db::companies::Company;
 use storage::{BlobStore, S3Config};
