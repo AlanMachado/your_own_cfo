@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::comparison::{ComparisonInput, PeriodLength};
+use crate::comparison::{ComparisonInput, PeriodLength, Rbt12Source};
 use crate::error::CalcError;
 use crate::rules::{Annex, CbsIbsRates, Rules};
 use crate::settings::{SaleCfops, Settings, TestPeriodCredit};
@@ -241,6 +241,7 @@ impl PeriodInvoices {
 pub struct CompanyProfile {
     pub annex: Annex,
     pub rbt12: Money,
+    pub rbt12_source: Rbt12Source,
     /// CNPJ customers the accountant marked as paying IBS and CBS in the DAS.
     pub simples_customers: HashSet<String>,
     /// Every CNPJ customer the accountant classified, whatever the regime.
@@ -463,6 +464,7 @@ pub fn aggregate(
             period,
             annex: company.annex,
             rbt12: company.rbt12,
+            rbt12_source: company.rbt12_source,
             sales_to_individuals: to_individuals,
             sales_to_standard_regime: to_standard,
             sales_to_simples: to_simples,
@@ -536,6 +538,7 @@ mod tests {
         CompanyProfile {
             annex: Annex::I,
             rbt12: Money::ZERO,
+            rbt12_source: Rbt12Source::Computed,
             simples_customers: set(simples),
             classified_customers: set(classified),
         }

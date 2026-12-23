@@ -45,6 +45,45 @@ pub enum Confidence {
     Low,
 }
 
+/// What keeps the confidence from being high (RN-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfidenceReason {
+    /// 70% to 90% of the sales are classified without an assumption.
+    SomeUnclassifiedSales,
+    /// Less than 70% are.
+    ManyUnclassifiedSales,
+    /// The B2B share is less than 5 points away from the break-even point.
+    NearBreakEven,
+    /// Less than a year of invoices: seasonal months may weigh too much.
+    ShortPeriod,
+    /// The sales are too small for the RBT12 the accountant typed.
+    MissingSales,
+}
+
+impl ConfidenceReason {
+    /// The highest confidence possible when this reason applies.
+    fn ceiling(self) -> Confidence {
+        match self {
+            ConfidenceReason::SomeUnclassifiedSales | ConfidenceReason::ShortPeriod => {
+                Confidence::Medium
+            }
+            ConfidenceReason::ManyUnclassifiedSales
+            | ConfidenceReason::NearBreakEven
+            | ConfidenceReason::MissingSales => Confidence::Low,
+        }
+    }
+}
+
+/// Where the RBT12 came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rbt12Source {
+    /// Typed by the accountant on the company.
+    Entered,
+    /// Revenue of the RBT12 window, from the imported invoices.
+    Computed,
+}
+
 /// Length of the period the invoices cover, to bring a gain to a full year.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +94,13 @@ pub enum PeriodLength {
 }
 
 impl PeriodLength {
+    fn is_full_year(self) -> bool {
+        match self {
+            PeriodLength::Months(months) => months.get() >= 12,
+            PeriodLength::Days(days) => days.get() >= 365,
+        }
+    }
+
     fn annualize(self, amount: Money) -> Money {
         match self {
             PeriodLength::Months(months) => amount.prorated(12, months),
@@ -75,6 +121,7 @@ pub struct ComparisonInput {
     pub period: PeriodLength,
     pub annex: Annex,
     pub rbt12: Money,
+    pub rbt12_source: Rbt12Source,
     /// Sales to individuals (CPF, or NFC-e without a recipient).
     pub sales_to_individuals: Money,
     /// Sales to standard-regime companies, which take the credit.
@@ -134,6 +181,8 @@ pub struct Comparison {
     pub recommendation: SimplesRegime,
     pub recommendation_reason: RecommendationReason,
     pub confidence: Confidence,
+    /// Everything that lowers the confidence; empty when it is high.
+    pub confidence_reasons: Vec<ConfidenceReason>,
     pub trace: Vec<CalcStep>,
 }
 
@@ -359,6 +408,11 @@ pub fn compare(
         (SimplesRegime::Hybrid, RecommendationReason::HybridEarnsMore)
     };
 
+    let mut confidence_reasons = confidence_reasons(input, b2b_share, break_even);
+    if sales_are_missing(input, sales, settings.minimum_sales_coverage, &mut t) {
+        confidence_reasons.push(ConfidenceReason::MissingSales);
+    }
+
     Ok(Comparison {
         results: vec![
             pure(Scenario::FinalConsumer),
@@ -373,7 +427,8 @@ pub fn compare(
         annual_gain,
         recommendation,
         recommendation_reason,
-        confidence: confidence(input.classified_fraction, b2b_share, break_even),
+        confidence: confidence(&confidence_reasons),
+        confidence_reasons,
         trace: t.into_steps(),
     })
 }
@@ -391,14 +446,58 @@ fn break_even(consumer_loss: Money, b2b_gain: Money) -> Result<Option<Fraction>,
     Fraction::new(consumer_loss.value() / (b2b_gain.value() + consumer_loss.value())).map(Some)
 }
 
-/// RN-10.
-fn confidence(classified: Fraction, s: Fraction, break_even: Option<Fraction>) -> Confidence {
-    let near_break_even = break_even
-        .map(|b| (s.value() - b.value()).abs() < Decimal::new(5, 2))
-        .unwrap_or(false);
-    if near_break_even || classified.value() < Decimal::new(70, 2) {
+/// RN-10, from the quality of the data and the distance to the break-even point.
+fn confidence_reasons(
+    input: &ComparisonInput,
+    s: Fraction,
+    break_even: Option<Fraction>,
+) -> Vec<ConfidenceReason> {
+    let mut reasons = Vec::new();
+    if input.classified_fraction < Fraction::percent(70) {
+        reasons.push(ConfidenceReason::ManyUnclassifiedSales);
+    } else if input.classified_fraction <= Fraction::percent(90) {
+        reasons.push(ConfidenceReason::SomeUnclassifiedSales);
+    }
+    if break_even.is_some_and(|b| (s.value() - b.value()).abs() < Decimal::new(5, 2)) {
+        reasons.push(ConfidenceReason::NearBreakEven);
+    }
+    if !input.period.is_full_year() {
+        reasons.push(ConfidenceReason::ShortPeriod);
+    }
+    reasons
+}
+
+/// RN-10: compares the period's sales, brought to a year, with the RBT12 the accountant
+/// typed. A computed RBT12 comes from the same invoices, so it cannot reveal missing ones.
+fn sales_are_missing(
+    input: &ComparisonInput,
+    sales: Money,
+    minimum_coverage: Fraction,
+    t: &mut Trace,
+) -> bool {
+    if input.rbt12_source == Rbt12Source::Computed || input.rbt12.is_zero() {
+        return false;
+    }
+    let yearly_sales = t.record(
+        "RN-10",
+        "Vendas do período levadas a um ano",
+        input.period.formula(sales),
+        input.period.annualize(sales).rounded(),
+    );
+    let expected = t.record(
+        "RN-10",
+        "Mínimo de vendas esperado para o RBT12 informado",
+        format!("{} × {minimum_coverage}", input.rbt12),
+        (input.rbt12 * minimum_coverage).rounded(),
+    );
+    yearly_sales < expected
+}
+
+fn confidence(reasons: &[ConfidenceReason]) -> Confidence {
+    let limited_to = |level| reasons.iter().any(|r| r.ceiling() == level);
+    if limited_to(Confidence::Low) {
         Confidence::Low
-    } else if classified.value() <= Decimal::new(90, 2) {
+    } else if limited_to(Confidence::Medium) {
         Confidence::Medium
     } else {
         Confidence::High

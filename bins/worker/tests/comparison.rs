@@ -8,14 +8,14 @@ use db::PgPool;
 use db::documents::{NewCancellation, NewDocument};
 use db::rules::{BracketRow, RuleSet};
 use engine::{
-    Confidence, HybridBase, Money, RecommendationReason, SaleCfop, SaleCfops, Scenario,
-    SettingSource, SimplesRegime,
+    Confidence, ConfidenceReason, Fraction, HybridBase, Money, Rbt12Source, RecommendationReason,
+    SaleCfop, SaleCfops, Scenario, SettingSource, SimplesRegime,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use uuid::Uuid;
 use worker::settings::{self, company_scope, office_scope};
-use worker::tasks::comparison::{self, Rbt12Source, RecalculationPayload};
+use worker::tasks::comparison::{self, RecalculationPayload};
 
 mod common;
 use common::{env, new_company};
@@ -268,7 +268,9 @@ async fn reference_case_from_invoices() {
     assert_eq!(c.b2b_share.value(), dec!(0.5));
     assert_eq!(c.hybrid_result, brl(dec!(3173.00)));
     assert_eq!(c.recommendation, SimplesRegime::Hybrid);
-    assert_eq!(c.confidence, Confidence::High);
+    // The sales match the RBT12 and every buyer is classified, but one month is not a year.
+    assert_eq!(c.confidence, Confidence::Medium);
+    assert_eq!(c.confidence_reasons, [ConfidenceReason::ShortPeriod]);
 
     let input = &outcome.input;
     assert_eq!(input.rbt12_source, Rbt12Source::Entered);
@@ -303,6 +305,12 @@ async fn unclassified_cnpj_lowers_confidence() {
     // 2 of 3 sales classified from the invoice itself: below 70% (RN-10).
     assert_eq!(outcome.input.aggregation.summary.assumed_standard_count, 1);
     assert_eq!(outcome.comparison.confidence, Confidence::Low);
+    assert!(
+        outcome
+            .comparison
+            .confidence_reasons
+            .contains(&ConfidenceReason::ManyUnclassifiedSales)
+    );
 }
 
 #[tokio::test]
@@ -388,6 +396,13 @@ async fn rbt12_is_computed_from_net_revenue_of_the_legal_window() {
             .comparison
             .result(SimplesRegime::Pure, Scenario::FinalConsumer),
         Some(brl(dec!(2937.00)))
+    );
+    // The month is only 60% of this RBT12, but both come from the same invoices.
+    assert!(
+        !outcome
+            .comparison
+            .confidence_reasons
+            .contains(&ConfidenceReason::MissingSales)
     );
 }
 
@@ -562,6 +577,57 @@ async fn company_setting_overrides_the_office_and_old_calculations_stay() {
     let reasons: Vec<&str> = history.iter().map(|h| h.reason.as_str()).collect();
     assert_eq!(reasons, ["mistake", "client asked"]);
     assert_eq!(history[1].changed_by, "Bruno");
+}
+
+#[tokio::test]
+async fn missing_sales_follow_the_accountant_setting() {
+    let Some(env) = env().await else { return };
+    let pool = &env.pool;
+    let company = reference_company(&env).await;
+    // The month brings R$ 120,000 to a year: half of what the accountant typed.
+    db::companies::set_rbt12(pool, company.id, Some(dec!(240000)))
+        .await
+        .expect("rbt12");
+
+    let by_default = comparison::run(pool, &january(company.id))
+        .await
+        .expect("compares");
+    assert_eq!(by_default.comparison.confidence, Confidence::Low);
+    assert!(
+        by_default
+            .comparison
+            .confidence_reasons
+            .contains(&ConfidenceReason::MissingSales)
+    );
+
+    for (scope, percent, missing, source) in [
+        (office_scope(&company), 40, false, SettingSource::Office),
+        (company_scope(&company), 60, true, SettingSource::Company),
+        (company_scope(&company), 0, false, SettingSource::Company),
+    ] {
+        settings::change(pool, scope, "Ana", "seasonal company", |s| {
+            s.minimum_sales_coverage = Some(Fraction::percent(percent));
+        })
+        .await
+        .expect("changes")
+        .expect("something changed");
+        let outcome = comparison::run(pool, &january(company.id))
+            .await
+            .expect("compares");
+        let reasons = &outcome.comparison.confidence_reasons;
+        assert_eq!(
+            reasons.contains(&ConfidenceReason::MissingSales),
+            missing,
+            "{percent}%"
+        );
+        let sources = outcome.input.settings.sources;
+        assert_eq!(sources.minimum_sales_coverage, source);
+        // The result itself does not depend on the confidence.
+        assert_eq!(
+            outcome.comparison.hybrid_result,
+            by_default.comparison.hybrid_result
+        );
+    }
 }
 
 #[tokio::test]

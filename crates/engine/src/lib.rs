@@ -18,8 +18,8 @@ pub use aggregation::{
     aggregate,
 };
 pub use comparison::{
-    Comparison, ComparisonInput, Confidence, PeriodLength, RecommendationReason, RegimeResult,
-    Scenario, SimplesRegime, compare,
+    Comparison, ComparisonInput, Confidence, ConfidenceReason, PeriodLength, Rbt12Source,
+    RecommendationReason, RegimeResult, Scenario, SimplesRegime, compare,
 };
 pub use error::CalcError;
 pub use rules::{Annex, Apportionment, CbsIbsRates, Rules, SimplesBracket};

@@ -21,7 +21,9 @@ use bytes::Bytes;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use db::PgPool;
 use db::settings::SettingsScope;
-use engine::{HybridBase, Money, SaleCfop, SaleCfops, SettingsOverride, TaxRate, TestPeriodCredit};
+use engine::{
+    Fraction, HybridBase, Money, SaleCfop, SaleCfops, SettingsOverride, TaxRate, TestPeriodCredit,
+};
 use job_queue::{JobKind, JobQueue, NewJob, PgJobQueue};
 use storage::{BlobStore, S3Config};
 use tokio::sync::watch;
@@ -133,6 +135,10 @@ struct DevSettingsArgs {
     /// Smallest yearly gain, in reais, that justifies recommending the hybrid regime.
     #[arg(long)]
     minimum_annual_gain: Option<Decimal>,
+    /// Smallest share of the typed RBT12, in percent, that the period's sales must reach in a
+    /// year. Below it the confidence is low, because invoices are probably missing.
+    #[arg(long)]
+    minimum_sales_coverage_percent: Option<Decimal>,
     /// Drop the choice made at this level and inherit it again.
     #[arg(long, num_args = 1.., value_delimiter = ',')]
     inherit: Vec<SettingArg>,
@@ -164,6 +170,7 @@ enum SettingArg {
     TestPeriodCredit,
     SimplesSupplierCreditPercent,
     MinimumAnnualGain,
+    MinimumSalesCoveragePercent,
 }
 
 #[tokio::main]
@@ -394,6 +401,10 @@ impl DevSettingsArgs {
                 .map(TaxRate::from_percent)
                 .transpose()?,
             minimum_annual_gain: self.minimum_annual_gain.map(Money::new),
+            minimum_sales_coverage: self
+                .minimum_sales_coverage_percent
+                .map(Fraction::from_percent)
+                .transpose()?,
         })
     }
 }
@@ -426,6 +437,9 @@ async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()>
                         current.simples_supplier_credit_rate = None;
                     }
                     SettingArg::MinimumAnnualGain => current.minimum_annual_gain = None,
+                    SettingArg::MinimumSalesCoveragePercent => {
+                        current.minimum_sales_coverage = None;
+                    }
                 }
             }
             current.merge(choices);
