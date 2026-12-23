@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (input->>'rules_on')::date AS \"rules_on!\" FROM calculation\n            WHERE id = $1 AND company_id = $2 AND kind = 'comparison'\n              AND input ? 'rules_on'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rules_on!",
+        "type_info": "Date",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6ad0f25fb0cd61a6225e15c583baaec9cc1ba6f59945443675c4ca13e427dcbc"
+}

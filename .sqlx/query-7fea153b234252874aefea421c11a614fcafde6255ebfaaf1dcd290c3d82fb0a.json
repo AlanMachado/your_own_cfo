@@ -1,0 +1,140 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.id, d.semester_start, d.calculation_id, d.regime, d.decided_by, d.reason,\n                  d.created_at,\n                  NOT EXISTS (SELECT 1 FROM regime_decision later\n                               WHERE later.company_id = d.company_id\n                                 AND later.semester_start = d.semester_start\n                                 AND later.id > d.id) AS \"in_force!\",\n                  c.rules_validated,\n                  c.result->>'recommendation' AS \"recommendation!\",\n                  c.result->>'confidence' AS \"confidence!\",\n                  (SELECT n.result->>'recommendation' FROM calculation n\n                    WHERE n.company_id = d.company_id AND n.kind = 'comparison'\n                      AND (n.input->>'rules_on')::date >= d.semester_start\n                      AND (n.input->>'rules_on')::date < d.semester_start + interval '6 months'\n                    ORDER BY n.created_at DESC\n                    LIMIT 1) AS \"latest_recommendation!\"\n             FROM regime_decision d\n             JOIN calculation c ON c.id = d.calculation_id\n            WHERE d.company_id = $1\n            ORDER BY d.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "regime_decision",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "semester_start",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "regime_decision",
+            "name": "semester_start"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "calculation_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "regime_decision",
+            "name": "calculation_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "regime",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "regime_decision",
+            "name": "regime"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "decided_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "regime_decision",
+            "name": "decided_by"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "regime_decision",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "regime_decision",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "in_force!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "rules_validated",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "rules_validated"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "recommendation!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "confidence!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "latest_recommendation!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "7fea153b234252874aefea421c11a614fcafde6255ebfaaf1dcd290c3d82fb0a"
+}

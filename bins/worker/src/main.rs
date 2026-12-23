@@ -22,13 +22,16 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use db::PgPool;
 use db::settings::SettingsScope;
 use engine::{
-    Fraction, HybridBase, Money, SaleCfop, SaleCfops, SettingsOverride, TaxRate, TestPeriodCredit,
+    Fraction, HybridBase, Money, SaleCfop, SaleCfops, SettingsOverride, SimplesRegime, TaxRate,
+    TestPeriodCredit,
 };
 use job_queue::{JobKind, JobQueue, NewJob, PgJobQueue};
 use storage::{BlobStore, S3Config};
 use tokio::sync::watch;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
+use worker::decision;
 use worker::safe_zip::ZipLimits;
 use worker::settings;
 use worker::tasks::Tasks;
@@ -112,6 +115,34 @@ enum Command {
     },
     /// Show the settings of the dev office or of a company, or change them.
     DevSettings(DevSettingsArgs),
+    /// Record the regime the accountant chose for a semester, or list the decisions.
+    DevDecide(DevDecideArgs),
+}
+
+#[derive(Args)]
+struct DevDecideArgs {
+    /// Company CNPJ, digits only.
+    #[arg(long)]
+    cnpj: String,
+    /// The regime chosen. Without it, only lists the decisions.
+    #[arg(long, requires = "by", requires = "reason")]
+    regime: Option<RegimeArg>,
+    /// Comparison the decision is based on; without it, the company's latest one. The decision
+    /// applies to the semester that comparison was made for.
+    #[arg(long, requires = "regime")]
+    calculation: Option<Uuid>,
+    /// Who decided.
+    #[arg(long, requires = "regime")]
+    by: Option<String>,
+    /// Why.
+    #[arg(long, requires = "regime")]
+    reason: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RegimeArg {
+    Pure,
+    Hybrid,
 }
 
 #[derive(Args)]
@@ -250,6 +281,7 @@ async fn main() -> anyhow::Result<()> {
             dev_compare(pool, payload, now).await
         }
         Command::DevSettings(args) => dev_settings(pool, args).await,
+        Command::DevDecide(args) => dev_decide(pool, args).await,
     }
 }
 
@@ -370,6 +402,30 @@ async fn dev_compare(pool: PgPool, payload: RecalculationPayload, now: bool) -> 
         })
         .await?;
     println!("comparison queued as job {job_id}");
+    Ok(())
+}
+
+async fn dev_decide(pool: PgPool, args: DevDecideArgs) -> anyhow::Result<()> {
+    let company = dev_company(&pool, &args.cnpj).await?;
+    if let (Some(regime), Some(by), Some(reason)) = (args.regime, &args.by, &args.reason) {
+        let calculation_id = match args.calculation {
+            Some(id) => id,
+            None => {
+                db::comparison::latest_comparison(&pool, company.id)
+                    .await?
+                    .context("no comparison to decide on; run dev-compare first")?
+                    .id
+            }
+        };
+        let regime = match regime {
+            RegimeArg::Pure => SimplesRegime::Pure,
+            RegimeArg::Hybrid => SimplesRegime::Hybrid,
+        };
+        decision::decide(&pool, company.id, calculation_id, regime, by, reason).await?;
+        println!("decision recorded");
+    }
+    let decisions = decision::history(&pool, company.id).await?;
+    println!("{}", serde_json::to_string_pretty(&decisions)?);
     Ok(())
 }
 

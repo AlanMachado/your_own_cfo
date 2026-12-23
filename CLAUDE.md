@@ -66,6 +66,8 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Confiança / motivos que a limitam | `Confidence` / `ConfidenceReason`, `confidence_reasons` |
 | Cobertura mínima das vendas sobre o RBT12 digitado | `minimum_sales_coverage` |
 | Dia em que a opção passa a valer | `rules_on` |
+| Decisão do contador / alertas | `regime_decision`, `Decision` / `DecisionWarning` |
+| Decisão em vigor no semestre | `in_force` |
 
 Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e acrescente-o a esta tabela no mesmo PR.
 
@@ -95,6 +97,7 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - Regras legais entram por arquivo JSON (`worker load-rules`) e ficam em `rule_set` com `validated`. Só o contador marca um conjunto como validado. O arquivo em `dev/rules/` é de desenvolvimento e continua `"validated": false`. Dois conjuntos não podem valer nas mesmas datas (`RULE_SET_OVERLAP`).
 - **Lei × configuração:** alíquota, faixa, partilha e datas são lei e ficam em `rule_set`, iguais para todos. Interpretação e critério de negócio são configuração (`crates/engine/src/settings.rs`), escolhida pelo contador por escritório ou por empresa. Nunca deixe o contador digitar uma alíquota legal, nem fixe no código uma interpretação em aberto.
 - Configuração nova é sempre uma opção fechada, com padrão do sistema, teste para cada opção e o campo em `Settings`, `SettingsOverride` e `SettingSources`. A tabela `settings_change` só recebe inserções. O cálculo guarda as configurações usadas.
+- **O sistema recomenda, o contador decide** (RN-16). Alertas nunca impedem uma decisão. A tabela `regime_decision` também só recebe inserções, e cada decisão aponta para o cálculo em que se baseou.
 - Mudou o resultado de algum cálculo? Suba a versão do crate `engine`: ela fica gravada em cada cálculo (RN-13).
 - A agregação das notas é pura e fica no `engine` (`aggregate`); o worker só carrega os dados e grava o resultado.
 - O crédito de uma compra segue o regime do **fornecedor** (RN-05), lido dos campos da nota, não só do CRT. O `vNF` não inclui a CBS e o IBS cobrados por fora: nunca os subtraia dele.
@@ -121,7 +124,7 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - Toda regra de negócio tem teste. Uma mudança em fórmula vem com o caso que a justifica.
 - `crates/engine/tests/reference_case.rs` precisa bater ao centavo com o documento de requisitos. Não altere os valores esperados sem a validação do contador.
 - Invariantes vão em `proptest` (`crates/engine/tests/properties.rs`).
-- Testes de integração (Postgres + S3) leem `TEST_DATABASE_URL` e `TEST_S3_ENDPOINT` e são pulados sem elas. O CI define `REQUIRE_INTEGRATION_TESTS=1`, que transforma a ausência em falha. Cada teste cria o próprio escritório e a própria empresa, para não depender de ordem nem de dados antigos. Testes que precisam de regras usam os conjuntos `test-2090`, que vale só em 2090, e `test-2089-rates`, com alíquotas de teste em 2089, para não colidir com regras reais ou de desenvolvimento. O preparo comum fica em `bins/worker/tests/common/`.
+- Testes de integração (Postgres + S3) leem `TEST_DATABASE_URL` e `TEST_S3_ENDPOINT` e são pulados sem elas. O CI define `REQUIRE_INTEGRATION_TESTS=1`, que transforma a ausência em falha. Cada teste cria o próprio escritório e a própria empresa, para não depender de ordem nem de dados antigos. Testes que precisam de regras usam os conjuntos `test-2090`, que vale só em 2090, e `test-2089-rates`, com alíquotas de teste em 2089, para não colidir com regras reais ou de desenvolvimento. O preparo comum fica em `bins/worker/tests/common/`, e a empresa do caso de referência em `common/reference.rs`.
 - Fixtures de XML em `fixtures/xml/` são **sintéticas**. Nunca faça commit de nota fiscal real, CPF ou CNPJ de verdade (LGPD).
 
 ## Comandos para o usuário

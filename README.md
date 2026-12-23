@@ -18,6 +18,7 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 | `crates/storage`: arquivos no S3 (SeaweedFS local, Supabase Storage em produção) | Pronto |
 | `bins/worker`: importação de ZIP de XMLs e comparador com as notas importadas | Prontos; relatório e expurgo ainda pendentes |
 | Configurações do contador, por escritório e por empresa | Prontas no banco e na linha de comando; tela ainda não iniciada |
+| Registro da decisão do contador, por empresa e semestre | Pronto no banco e na linha de comando; tela ainda não iniciada |
 | Tabelas legais validadas pelo contador | Pendente: só existe um arquivo de desenvolvimento **não validado** |
 | Caixa seguro, API, telas | Ainda não iniciados |
 
@@ -96,6 +97,23 @@ A lei é igual para todos e fica em `rule_set`. O que é interpretação ou crit
 - Toda mudança registra quem fez, quando e por quê. As versões antigas ficam em `settings_change`.
 - Cada cálculo guarda as configurações que usou e de onde veio cada uma. Mudar depois não altera os cálculos antigos.
 - O resultado mostra quanto do crédito foi convertido, quanto foi estimado e a receita excluída por CFOP.
+
+### Como a decisão do contador é registrada
+
+O sistema recomenda, e quem decide é o contador (RN-16). Cada decisão guarda a empresa, o semestre, o regime escolhido, o cálculo em que ela se baseou, quem decidiu, quando e por quê.
+
+- O semestre vem do próprio cálculo: é o que contém o `rules_on`.
+- Uma decisão nova para o mesmo semestre substitui a anterior, que continua no histórico. A tabela `regime_decision` só recebe inserções.
+- O contador pode decidir contra a recomendação. Nada impede a decisão, mas ela sai com alertas:
+
+  | Alerta | Quando |
+  | --- | --- |
+  | `AgainstRecommendation` | o regime escolhido é diferente do recomendado |
+  | `LowConfidence` | a confiança do cálculo é baixa |
+  | `RulesNotValidated` | as regras legais usadas não foram validadas por um contador |
+  | `RecommendationChanged` | um cálculo mais novo do mesmo semestre recomenda o outro regime |
+
+Registrar a decisão aqui **não faz a opção pelo híbrido**. Ela continua sendo feita no Portal do Simples Nacional, dentro do prazo legal, que o sistema ainda não acompanha.
 
 Limitações atuais: devoluções não passam pelo filtro de CFOP; um período de 12 meses com algum mês sem notas não é apontado; empresas com menos de 14 meses, o sublimite de R$ 3,6 milhões e o teto de 5% do ISS ainda não são tratados.
 
@@ -253,7 +271,21 @@ cargo run -p worker -- dev-settings --cnpj 12345678000199 --inherit sale-cfops -
 
 Repita o `dev-compare` depois de cada mudança para ver o efeito. Com `excluding-icms-iss`, o híbrido passa de `131.16` para `131.33`. Com `--minimum-sales-coverage-percent 0`, a confiança passa de `Low` para `Medium`. As outras opções aparecem com `cargo run -p worker -- dev-settings --help`.
 
-### 8. Outras tarefas na fila
+### 8. Registrar a decisão do contador
+
+Depois de um `dev-compare`, registre o regime escolhido. A decisão usa o último cálculo da empresa; para usar outro, passe o `calculation_id` dele em `--calculation`:
+
+```powershell
+cargo run -p worker -- dev-decide --cnpj 12345678000199 --regime pure --by "Ana" --reason "so vende a consumidor final"
+```
+
+Com os fixtures, a decisão vale para o semestre de `2027-07-01` a `2027-12-31`, com os alertas `LowConfidence` e `RulesNotValidated`. Escolhendo `--regime hybrid`, aparece também `AgainstRecommendation`. Só com `--cnpj`, o comando lista todas as decisões, da mais nova para a mais antiga; `in_force` marca a que vale em cada semestre:
+
+```powershell
+cargo run -p worker -- dev-decide --cnpj 12345678000199
+```
+
+### 9. Outras tarefas na fila
 
 Relatório e expurgo ainda falham de propósito com "not implemented yet", o que serve para ver as novas tentativas:
 
@@ -264,7 +296,7 @@ docker compose exec postgres psql -U cfo -d cfo -c "update job set run_at = now(
 
 O `jsonb_build_object` evita aspas duplas, que o PowerShell remove ao repassar o comando para o Docker. O segundo comando antecipa a próxima tentativa, sem esperar o intervalo.
 
-### 9. Parar
+### 10. Parar
 
 `Ctrl+C` no terminal do worker encerra depois da tarefa atual. Para desligar os serviços:
 
@@ -286,7 +318,7 @@ Cada feature volta para `develop` por pull request, com o CI verde. A `develop` 
 
 ## Documentação
 
-- **Requisitos da Fase 1:** regras de negócio (RN-01 a RN-13), funcionalidades, caso de referência e cronograma.
+- **Requisitos da Fase 1:** regras de negócio (RN-01 a RN-16), funcionalidades, caso de referência e cronograma.
 - **Análise técnica da Fase 1:** arquitetura, modelo de dados, formatos de importação, segurança e plano de testes.
 
 As regras de negócio citadas no código (`RN-xx`) seguem a numeração do documento de requisitos.
