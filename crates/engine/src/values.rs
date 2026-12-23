@@ -210,6 +210,12 @@ impl Fraction {
     pub const ZERO: Fraction = Fraction(Decimal::ZERO);
     pub const ONE: Fraction = Fraction(Decimal::ONE);
 
+    /// A whole percentage known when compiling; fails to compile above 100.
+    pub const fn percent(percent: u32) -> Self {
+        assert!(percent <= 100, "a fraction goes up to 100%");
+        Fraction(Decimal::from_parts(percent, 0, 0, false, 2))
+    }
+
     pub fn new(value: Decimal) -> Result<Self, CalcError> {
         if value < Decimal::ZERO || value > Decimal::ONE {
             return Err(CalcError::FractionOutOfRange(value));

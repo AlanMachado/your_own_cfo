@@ -10,8 +10,8 @@ use db::PgPool;
 use db::rules::{RuleSet, TestRates};
 use engine::{
     Aggregation, Annex, Apportionment, Buyer, CbsIbsRates, CompanyProfile, Comparison, Fraction,
-    Money, PeriodInvoices, PeriodLength, Purchase, ResolvedSettings, Rules, Sale, SimplesBracket,
-    TaxRate, aggregate, compare,
+    Money, PeriodInvoices, PeriodLength, Purchase, Rbt12Source, ResolvedSettings, Rules, Sale,
+    SimplesBracket, TaxRate, aggregate, compare,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -32,15 +32,6 @@ pub struct RecalculationPayload {
     /// to decide a coming semester from past invoices. `None` = the first day of the period.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules_on: Option<NaiveDate>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Rbt12Source {
-    /// Typed by the accountant on the company.
-    Entered,
-    /// Revenue of the RBT12 window, from the imported invoices.
-    Computed,
 }
 
 /// What is stored in `calculation.input`: everything needed to redo the calculation.
@@ -327,6 +318,7 @@ pub async fn run(
     let profile = CompanyProfile {
         annex,
         rbt12,
+        rbt12_source,
         simples_customers: cnpjs(true),
         classified_customers: cnpjs(false),
     };
@@ -363,6 +355,7 @@ pub async fn run(
         company = %company_id,
         calculation = %calculation_id,
         recommendation = ?comparison.recommendation,
+        confidence = ?comparison.confidence,
         "comparison stored"
     );
     Ok(ComparisonOutcome {

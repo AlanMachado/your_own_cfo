@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CalcError;
-use crate::values::{Money, TaxRate};
+use crate::values::{Fraction, Money, TaxRate};
 
 /// Whether the ICMS and ISS paid inside the DAS leave the hybrid regime's CBS and IBS base.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +100,9 @@ pub struct Settings {
     pub simples_supplier_credit_rate: TaxRate,
     /// Smallest yearly gain that justifies recommending the hybrid regime.
     pub minimum_annual_gain: Money,
+    /// Smallest share of the RBT12 typed by the accountant that the period's sales, brought
+    /// to a year, must reach. Below it, invoices are probably missing (RN-10).
+    pub minimum_sales_coverage: Fraction,
 }
 
 impl Default for Settings {
@@ -110,6 +113,7 @@ impl Default for Settings {
             test_period_credit: TestPeriodCredit::default(),
             simples_supplier_credit_rate: TaxRate::ZERO,
             minimum_annual_gain: Money::ZERO,
+            minimum_sales_coverage: Fraction::percent(70),
         }
     }
 }
@@ -128,6 +132,8 @@ pub struct SettingsOverride {
     pub simples_supplier_credit_rate: Option<TaxRate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimum_annual_gain: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_sales_coverage: Option<Fraction>,
 }
 
 impl SettingsOverride {
@@ -146,6 +152,10 @@ impl SettingsOverride {
             newer.simples_supplier_credit_rate,
         );
         replace(&mut self.minimum_annual_gain, newer.minimum_annual_gain);
+        replace(
+            &mut self.minimum_sales_coverage,
+            newer.minimum_sales_coverage,
+        );
     }
 
     /// Checks what the types alone cannot guarantee.
@@ -181,6 +191,7 @@ pub struct SettingSources {
     pub test_period_credit: SettingSource,
     pub simples_supplier_credit_rate: SettingSource,
     pub minimum_annual_gain: SettingSource,
+    pub minimum_sales_coverage: SettingSource,
 }
 
 /// The settings a company ends up with, and where each one came from.
@@ -226,6 +237,11 @@ impl ResolvedSettings {
             &office.minimum_annual_gain,
             system.minimum_annual_gain,
         );
+        let (minimum_sales_coverage, minimum_sales_coverage_source) = pick(
+            &company.minimum_sales_coverage,
+            &office.minimum_sales_coverage,
+            system.minimum_sales_coverage,
+        );
         ResolvedSettings {
             values: Settings {
                 hybrid_base,
@@ -233,6 +249,7 @@ impl ResolvedSettings {
                 test_period_credit,
                 simples_supplier_credit_rate,
                 minimum_annual_gain,
+                minimum_sales_coverage,
             },
             sources: SettingSources {
                 hybrid_base: hybrid_base_source,
@@ -240,6 +257,7 @@ impl ResolvedSettings {
                 test_period_credit: test_period_credit_source,
                 simples_supplier_credit_rate: simples_supplier_credit_rate_source,
                 minimum_annual_gain: minimum_annual_gain_source,
+                minimum_sales_coverage: minimum_sales_coverage_source,
             },
         }
     }
@@ -328,6 +346,7 @@ mod tests {
             r#"{"sale_cfops":{"only":["1102"]}}"#,
             r#"{"sale_cfops":{"only":["5.102"]}}"#,
             r#"{"simples_supplier_credit_rate":"2"}"#,
+            r#"{"minimum_sales_coverage":"70"}"#,
         ] {
             assert!(
                 serde_json::from_str::<SettingsOverride>(json).is_err(),

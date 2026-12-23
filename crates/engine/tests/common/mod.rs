@@ -3,8 +3,8 @@
 use std::num::NonZeroU32;
 
 use engine::{
-    Annex, Apportionment, ComparisonInput, Fraction, Money, PeriodLength, Rules, SimplesBracket,
-    TaxRate,
+    Annex, Apportionment, ComparisonInput, Fraction, Money, PeriodLength, Rbt12Source, Rules,
+    SimplesBracket, TaxRate,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -68,6 +68,7 @@ pub fn reference_input(to_individuals: Decimal, to_standard_regime: Decimal) -> 
         period: PeriodLength::Months(NonZeroU32::MIN),
         annex: Annex::I,
         rbt12: brl(dec!(120000)),
+        rbt12_source: Rbt12Source::Entered,
         sales_to_individuals: brl(to_individuals),
         sales_to_standard_regime: brl(to_standard_regime),
         sales_to_simples: brl(dec!(0)),
