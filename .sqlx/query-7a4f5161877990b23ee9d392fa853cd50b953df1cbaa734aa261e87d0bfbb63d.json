@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT d.id, d.semester_start, d.calculation_id, d.regime, d.decided_by, d.reason,\n                  d.created_at,\n                  NOT EXISTS (SELECT 1 FROM regime_decision later\n                               WHERE later.company_id = d.company_id\n                                 AND later.semester_start = d.semester_start\n                                 AND later.id > d.id) AS \"in_force!\",\n                  c.rules_validated,\n                  c.result->>'recommendation' AS \"recommendation!\",\n                  c.result->>'confidence' AS \"confidence!\",\n                  (SELECT n.result->>'recommendation' FROM calculation n\n                    WHERE n.company_id = d.company_id AND n.kind = 'comparison'\n                      AND (n.input->>'rules_on')::date >= d.semester_start\n                      AND (n.input->>'rules_on')::date < d.semester_start + interval '6 months'\n                    ORDER BY n.created_at DESC\n                    LIMIT 1) AS \"latest_recommendation!\"\n             FROM regime_decision d\n             JOIN calculation c ON c.id = d.calculation_id\n            WHERE d.company_id = $1\n            ORDER BY d.id DESC",
+  "query": "SELECT d.id, d.semester_start, d.calculation_id, d.regime, d.decided_by, d.reason,\n                  d.created_at,\n                  NOT EXISTS (SELECT 1 FROM regime_decision later\n                               WHERE later.company_id = d.company_id\n                                 AND later.semester_start = d.semester_start\n                                 AND later.id > d.id) AS \"in_force!\",\n                  c.rules_validated,\n                  c.result->>'recommendation' AS \"recommendation!\",\n                  c.result->>'confidence' AS \"confidence!\",\n                  coalesce(c.result->'warnings' ? 'NearSublimit', false) AS \"near_sublimit!\",\n                  (SELECT n.result->>'recommendation' FROM calculation n\n                    WHERE n.company_id = d.company_id AND n.kind = 'comparison'\n                      AND (n.input->>'rules_on')::date >= d.semester_start\n                      AND (n.input->>'rules_on')::date < d.semester_start + interval '6 months'\n                    ORDER BY n.created_at DESC\n                    LIMIT 1) AS \"latest_recommendation!\"\n             FROM regime_decision d\n             JOIN calculation c ON c.id = d.calculation_id\n            WHERE d.company_id = $1\n            ORDER BY d.id DESC",
   "describe": {
     "columns": [
       {
@@ -111,6 +111,12 @@
       },
       {
         "ordinal": 11,
+        "name": "near_sublimit!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
         "name": "latest_recommendation!",
         "type_info": "Text",
         "origin": "Expression"
@@ -133,8 +139,9 @@
       false,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "7fea153b234252874aefea421c11a614fcafde6255ebfaaf1dcd290c3d82fb0a"
+  "hash": "7a4f5161877990b23ee9d392fa853cd50b953df1cbaa734aa261e87d0bfbb63d"
 }

@@ -20,7 +20,7 @@ use uuid::Uuid;
 use crate::settings;
 
 /// Brazil has had no daylight saving time since 2019; every period boundary is local midnight.
-const BRASILIA_OFFSET_SECONDS: i32 = -3 * 3600;
+pub(crate) const BRASILIA_OFFSET_SECONDS: i32 = -3 * 3600;
 
 /// Payload of a `JobKind::Recalculation` job. Both dates are inclusive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

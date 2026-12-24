@@ -1,0 +1,208 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.company_id, o.name AS office_name, co.legal_name AS company_name,\n                  co.cnpj AS \"company_cnpj!\", c.period_from, c.period_to, c.engine_version,\n                  c.input, c.result, c.created_at, c.rules_version, c.rules_validated,\n                  r.legal_source, r.revenue_sublimit, r.validated_by, r.validated_on\n             FROM calculation c\n             JOIN company co ON co.id = c.company_id\n             JOIN office o ON o.id = co.office_id\n             JOIN rule_set r ON r.version = c.rules_version\n            WHERE c.id = $1 AND c.kind = 'comparison'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "company_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "company_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "office_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "office",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "company_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "legal_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "company_cnpj!",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "cnpj"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "period_from",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "period_from"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "period_to",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "period_to"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "engine_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "engine_version"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "input",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "input"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "result",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "result"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "rules_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "rules_version"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "rules_validated",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "calculation",
+            "name": "rules_validated"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "legal_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "legal_source"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "revenue_sublimit",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "revenue_sublimit"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "validated_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "validated_by"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "validated_on",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "rule_set",
+            "name": "validated_on"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8efb4b3420cca2b675da6d1cc6a876369d4033e893c76970d512d93864c25ee9"
+}

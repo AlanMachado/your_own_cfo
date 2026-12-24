@@ -27,6 +27,9 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Versão que substitui outra | `--replaces`, `replaced_by` |
 | Teto do ISS dentro do DAS | `IssCap`, `iss_cap`, `iss_capped` |
 | Sublimite de receita | `revenue_sublimit` |
+| Aviso de sublimite perto (alerta / valor escolhido) | `ComparisonWarning::NearSublimit` / `sublimit_alert_from` |
+| Análise manual | `needs_manual_review` |
+| Relatório em PDF | `report`, `ComparisonReport`, `TEMPLATE_VERSION` |
 | Simples puro / híbrido | `SimplesRegime::Pure` / `SimplesRegime::Hybrid` |
 | Regime regular | standard regime (`B2bStandardRegime`, `sales_to_standard_regime`) |
 | Consumidor final | `Scenario::FinalConsumer` |
@@ -110,8 +113,10 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 ## Arquitetura
 
 - `crates/engine` é puro: sem banco, rede, disco, relógio, async ou aleatoriedade. Datas e regras entram como parâmetros.
-- Dependências em um sentido só: binários → crates de infraestrutura (`db`, `storage`, `job-queue`, `nfe-parser`) → `engine`. Os crates de infraestrutura não dependem uns dos outros; quem junta banco, storage e parser é o binário (`bins/worker`). O `engine` não importa nenhum outro crate do projeto.
+- Dependências em um sentido só: binários → crates de infraestrutura (`db`, `storage`, `job-queue`, `nfe-parser`, `report`) → `engine`. Os crates de infraestrutura não dependem uns dos outros; quem junta banco, storage e parser é o binário (`bins/worker`). O `engine` não importa nenhum outro crate do projeto.
 - Lógica do worker fica em `bins/worker/src/lib.rs` e seus módulos; o `main.rs` só trata a linha de comando. Assim os testes em `bins/worker/tests/` usam a mesma lógica. Cada tipo de job roda pela trait `TaskRunner`, que permite testar o laço da fila sem banco.
+- **Relatório em PDF** (`crates/report`): nada é calculado ali. `view.rs` transforma os valores guardados em texto em português, e o template `templates/comparison.typ` só distribui na página. O mesmo dado gera sempre os mesmos bytes: sem relógio, rede ou fonte do sistema. Mudou o template ou um texto? Suba `TEMPLATE_VERSION`, porque ela faz parte do nome do arquivo. Para ver as páginas, rode `cargo test -p report` com `REPORT_SAMPLE_DIR` apontando para uma pasta.
+- Um erro que tentar de novo não resolve (`needs_manual_review`) usa `JobQueue::reject`: a tarefa falha na hora, com o código do erro no início da mensagem.
 - Bibliotecas usam `thiserror`, com um código estável por variante de erro (`fn code()`, em `UPPER_SNAKE_CASE`). `anyhow` só nos binários.
 - Sem `unwrap()` fora de testes. Em testes, prefira `expect("what was expected")`.
 - Sem `unsafe` (proibido no workspace).

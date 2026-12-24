@@ -44,6 +44,12 @@ pub enum CalcError {
 }
 
 impl CalcError {
+    /// The system recommends no regime for this company: the accountant analyses it by hand.
+    /// Trying again gives the same answer.
+    pub fn needs_manual_review(&self) -> bool {
+        matches!(self, CalcError::Rbt12AboveSublimit { .. })
+    }
+
     /// Stable code, used in the API's 422 response.
     pub fn code(&self) -> &'static str {
         match self {

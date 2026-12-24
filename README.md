@@ -16,7 +16,8 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 | `crates/job-queue`: fila de tarefas no Postgres | Pronta, com implementação em memória para testes |
 | `crates/db`: acesso ao banco com queries checadas na compilação | Escritórios, empresas, importação, regras legais, classificação de clientes, configurações e cálculos |
 | `crates/storage`: arquivos no S3 (SeaweedFS local, Supabase Storage em produção) | Pronto |
-| `bins/worker`: importação de ZIP de XMLs e comparador com as notas importadas | Prontos; relatório e expurgo ainda pendentes |
+| `crates/report`: relatório da comparação em PDF (typst) | Pronto, com link de download de 24 horas |
+| `bins/worker`: importação de ZIP de XMLs, comparador com as notas importadas e relatório em PDF | Prontos; expurgo ainda pendente |
 | Configurações do contador, por escritório e por empresa | Prontas no banco e na linha de comando; tela ainda não iniciada |
 | Registro da decisão do contador, por empresa e semestre | Pronto no banco e na linha de comando; tela ainda não iniciada |
 | Regras legais de 2027, com os cinco anexos do Simples | Prontas em `rules/2027.1.json`; a validação é registrada com `validate-rules` quando o contador assinar o documento |
@@ -30,7 +31,8 @@ crates/
   nfe-parser/   XML → documentos fiscais (quick-xml, em streaming)
   job-queue/    fila de tarefas na tabela `job` (FOR UPDATE SKIP LOCKED)
   db/           queries sqlx::query! (dados salvos em .sqlx/)
-  storage/      BlobStore: put/get/delete e URL pré-assinada de upload
+  storage/      BlobStore: put/get/delete e URLs pré-assinadas de upload e download
+  report/       relatório em PDF: textos, template typst e fontes embutidas
 bins/
   worker/       consome a fila: import, recalculation, report, purge
 migrations/     SQL aplicado em ordem pelo worker
@@ -40,7 +42,7 @@ dev/seaweedfs/  credenciais de desenvolvimento e criação do bucket
 dev/rules/      alíquotas de teste de 2026, só para desenvolvimento
 ```
 
-A dependência entre crates segue um sentido só: `worker` → `db`, `storage`, `job-queue`, `nfe-parser` → `engine`. O `engine` não depende de nenhum outro crate do projeto.
+A dependência entre crates segue um sentido só: `worker` → `db`, `storage`, `job-queue`, `nfe-parser`, `report` → `engine`. O `engine` não depende de nenhum outro crate do projeto.
 
 O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês. A documentação e os textos mostrados ao usuário final ficam em português. Veja o glossário no [CLAUDE.md](CLAUDE.md).
 
@@ -94,6 +96,7 @@ A lei é igual para todos e fica em `rule_set`. O que é interpretação ou crit
 | `simples_supplier_credit_rate`: crédito estimado do fornecedor do Simples no período de teste | percentual sobre a nota; só vale com `convert_and_estimate` | 0% |
 | `minimum_annual_gain`: ganho anual mínimo para recomendar o híbrido (RN-15) | valor em reais | R$ 0,00 |
 | `minimum_sales_coverage`: parte do RBT12 digitado que as vendas do período, levadas a um ano, precisam alcançar (RN-10) | percentual; 0% desliga a verificação | 70% |
+| `sublimit_alert_from`: RBT12 a partir do qual avisar que o sublimite está perto (RN-02) | valor em reais | R$ 3.000.000,00 |
 
 - Toda mudança registra quem fez, quando e por quê. As versões antigas ficam em `settings_change`.
 - Cada cálculo guarda as configurações que usou e de onde veio cada uma. Mudar depois não altera os cálculos antigos.
@@ -108,7 +111,8 @@ A lei é igual para todos e fica em `rule_set`. O que é interpretação ou crit
 O arquivo `rules/2027.1.json` tem os cinco anexos, com seis faixas cada:
 
 - **Teto do ISS:** na 5ª faixa dos Anexos III e IV, o ISS para em 5% da receita. O que sobra da alíquota efetiva é dividido com fatias próprias de CBS e IBS (RN-02).
-- **Sublimite:** acima de R$ 3,6 milhões de RBT12, o ICMS, o ISS e o IBS saem do DAS. O engine não calcula essa situação e recusa a comparação com `RBT12_ABOVE_SUBLIMIT`. O que fazer com essas empresas depende da resposta do contador.
+- **Sublimite:** acima de R$ 3,6 milhões de RBT12, o ICMS, o ISS e o IBS saem do DAS. Por decisão do contador, o sistema não recomenda nenhum regime nesse caso: a comparação é recusada com `RBT12_ABOVE_SUBLIMIT`, que a tela traduz como "precisa de análise manual", e a tarefa da fila falha de vez, sem novas tentativas.
+- **Perto do sublimite:** a partir de R$ 3 milhões (configurável), o cálculo sai normalmente, com o alerta `NearSublimit`, que também aparece na decisão e no relatório.
 
 ### Como a decisão do contador é registrada
 
@@ -123,11 +127,12 @@ O sistema recomenda, e quem decide é o contador (RN-16). Cada decisão guarda a
   | `AgainstRecommendation` | o regime escolhido é diferente do recomendado |
   | `LowConfidence` | a confiança do cálculo é baixa |
   | `RulesNotValidated` | as regras legais usadas não foram validadas por um contador |
+  | `NearSublimit` | o RBT12 está perto do sublimite de receita |
   | `RecommendationChanged` | um cálculo mais novo do mesmo semestre recomenda o outro regime |
 
 Registrar a decisão aqui **não faz a opção pelo híbrido**. Ela continua sendo feita no Portal do Simples Nacional, dentro do prazo legal, que o sistema ainda não acompanha.
 
-Limitações atuais: devoluções não passam pelo filtro de CFOP; um período de 12 meses com algum mês sem notas não é apontado; empresas com menos de 14 meses e empresas acima do sublimite de R$ 3,6 milhões ainda não são tratadas.
+Limitações atuais: devoluções não passam pelo filtro de CFOP; um período de 12 meses com algum mês sem notas não é apontado; empresas com menos de 14 meses ainda não são tratadas; acima do sublimite de R$ 3,6 milhões, a análise é manual.
 
 ## Como rodar no Windows (PowerShell)
 
@@ -309,18 +314,31 @@ Com os fixtures, a decisão vale para o semestre de `2027-07-01` a `2027-12-31`,
 cargo run -p worker -- dev-decide --cnpj 12345678000199
 ```
 
-### 9. Outras tarefas na fila
+### 9. Gerar o relatório em PDF
 
-Relatório e expurgo ainda falham de propósito com "not implemented yet", o que serve para ver as novas tentativas:
+O relatório tem até duas páginas: recomendação, decisão do contador, números, confiança, premissas, critérios e regras usadas. Usa o último cálculo da empresa; para outro, passe `--calculation`:
 
 ```powershell
-docker compose exec postgres psql -U cfo -d cfo -c "insert into job (kind, payload) values ('report', jsonb_build_object('calculation_id', 'test'));"
+cargo run -p worker -- dev-report --cnpj 12345678000199 --out relatorio.pdf
+Invoke-Item relatorio.pdf
+```
+
+O comando também mostra o link de download, que vale 24 horas. O PDF fica no storage em `reports/<empresa>/<cálculo>-d<decisão>-v<versão do template>.pdf`. O mesmo cálculo gera sempre o mesmo arquivo, e uma decisão nova gera outro. A decisão e o motivo aparecem no relatório, então escreva o motivo pensando em quem vai ler.
+
+Cálculos feitos antes desta versão não têm todos os campos do relatório. Nesse caso, o comando pede para rodar a comparação de novo.
+
+### 10. Outras tarefas na fila
+
+O expurgo ainda falha de propósito com "not implemented yet", o que serve para ver as novas tentativas:
+
+```powershell
+docker compose exec postgres psql -U cfo -d cfo -c "insert into job (kind, payload) values ('purge', jsonb_build_object('test', true));"
 docker compose exec postgres psql -U cfo -d cfo -c "update job set run_at = now() where status = 'queued';"
 ```
 
 O `jsonb_build_object` evita aspas duplas, que o PowerShell remove ao repassar o comando para o Docker. O segundo comando antecipa a próxima tentativa, sem esperar o intervalo.
 
-### 10. Parar
+### 11. Parar
 
 `Ctrl+C` no terminal do worker encerra depois da tarefa atual. Para desligar os serviços:
 

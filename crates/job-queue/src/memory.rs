@@ -84,6 +84,13 @@ impl JobQueue for InMemoryJobQueue {
         }
         Ok(())
     }
+
+    async fn reject(&self, id: i64, error: &str) -> Result<(), QueueError> {
+        if let Some(e) = self.jobs.lock().await.get_mut(&id) {
+            e.status = JobStatus::Failed(error.to_owned());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

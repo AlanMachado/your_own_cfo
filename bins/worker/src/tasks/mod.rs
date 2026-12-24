@@ -2,6 +2,7 @@
 
 pub mod comparison;
 pub mod import;
+pub mod report;
 
 use anyhow::{Context, bail};
 use db::PgPool;
@@ -45,7 +46,12 @@ impl TaskRunner for Tasks {
                 comparison::run(&self.pool, &payload).await?;
                 Ok(())
             }
-            JobKind::Report => bail!("report not implemented yet"),
+            JobKind::Report => {
+                let payload: report::ReportPayload = serde_json::from_value(job.payload.clone())
+                    .context("invalid report payload")?;
+                report::run(&self.pool, &self.store, payload.calculation_id).await?;
+                Ok(())
+            }
             JobKind::Purge => bail!("purge not implemented yet"),
         }
     }

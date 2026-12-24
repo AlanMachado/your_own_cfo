@@ -11,7 +11,7 @@ use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::memory::InMemory;
 use object_store::path::Path;
 use object_store::signer::{Method, Signer};
-use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+use object_store::{Attribute, Attributes, ObjectStore, ObjectStoreExt, PutOptions, PutPayload};
 use thiserror::Error;
 use url::Url;
 
@@ -111,6 +111,23 @@ impl BlobStore {
         Ok(())
     }
 
+    /// Stores an object that a browser will open, so it needs its content type.
+    pub async fn put_as(
+        &self,
+        key: &str,
+        bytes: Bytes,
+        content_type: &'static str,
+    ) -> Result<(), StorageError> {
+        let options = PutOptions {
+            attributes: Attributes::from_iter([(Attribute::ContentType, content_type)]),
+            ..PutOptions::default()
+        };
+        self.store
+            .put_opts(&Path::from(key), PutPayload::from_bytes(bytes), options)
+            .await?;
+        Ok(())
+    }
+
     pub async fn get(&self, key: &str) -> Result<Bytes, StorageError> {
         match self.store.get(&Path::from(key)).await {
             Ok(result) => Ok(result.bytes().await?),
@@ -143,12 +160,30 @@ impl BlobStore {
         key: &str,
         expires_in: Duration,
     ) -> Result<Url, StorageError> {
+        self.presigned_url(Method::PUT, key, expires_in).await
+    }
+
+    /// Temporary URL to download one object. Whoever has it can read the file until it expires.
+    pub async fn presigned_get_url(
+        &self,
+        key: &str,
+        expires_in: Duration,
+    ) -> Result<Url, StorageError> {
+        self.presigned_url(Method::GET, key, expires_in).await
+    }
+
+    async fn presigned_url(
+        &self,
+        method: Method,
+        key: &str,
+        expires_in: Duration,
+    ) -> Result<Url, StorageError> {
         let signer = self
             .signer
             .as_ref()
             .ok_or(StorageError::Unsupported("pre-signed URLs"))?;
         Ok(signer
-            .signed_url(Method::PUT, &Path::from(key), expires_in)
+            .signed_url(method, &Path::from(key), expires_in)
             .await?)
     }
 }

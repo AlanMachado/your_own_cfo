@@ -111,4 +111,15 @@ impl JobQueue for PgJobQueue {
             .await?;
         Ok(())
     }
+
+    async fn reject(&self, id: i64, error: &str) -> Result<(), QueueError> {
+        sqlx::query(
+            "UPDATE job SET status = 'failed', error = $2, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(error)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }

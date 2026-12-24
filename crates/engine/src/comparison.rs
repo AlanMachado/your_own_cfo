@@ -74,6 +74,15 @@ impl ConfidenceReason {
     }
 }
 
+/// What the accountant has to look at before closing the recommendation. Changes neither the
+/// numbers nor the confidence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComparisonWarning {
+    /// The RBT12 reached the amount chosen by the accountant. If the company passes the revenue
+    /// sublimit, ICMS, ISS and IBS leave the DAS and this comparison no longer applies.
+    NearSublimit,
+}
+
 /// Where the RBT12 came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -169,9 +178,9 @@ pub enum RecommendationReason {
 pub struct Comparison {
     /// 2 regimes × 2 scenarios, calculated with the period's total sales.
     pub results: Vec<RegimeResult>,
-    /// `s`: sales to standard-regime companies ÷ total sales.
     /// Bracket, effective rate and shares used (RN-02).
     pub effective_rate: EffectiveRate,
+    /// `s`: sales to standard-regime companies ÷ total sales.
     pub b2b_share: Fraction,
     /// `s*`: above it the hybrid regime is better. `None` when the hybrid never pays off.
     pub break_even: Option<Fraction>,
@@ -185,6 +194,7 @@ pub struct Comparison {
     pub confidence: Confidence,
     /// Everything that lowers the confidence; empty when it is high.
     pub confidence_reasons: Vec<ConfidenceReason>,
+    pub warnings: Vec<ComparisonWarning>,
     pub trace: Vec<CalcStep>,
 }
 
@@ -433,6 +443,7 @@ pub fn compare(
         recommendation_reason,
         confidence: confidence(&confidence_reasons),
         confidence_reasons,
+        warnings: warnings(input, rules, settings),
         trace: t.into_steps(),
     })
 }
@@ -536,6 +547,14 @@ fn sales_are_missing(
         (input.rbt12 * minimum_coverage).rounded(),
     );
     yearly_sales < expected
+}
+
+/// RN-02: an RBT12 above the sublimit never gets here; close to it, the accountant is warned.
+fn warnings(input: &ComparisonInput, rules: &Rules, settings: &Settings) -> Vec<ComparisonWarning> {
+    let near = rules.revenue_sublimit.is_some() && input.rbt12 >= settings.sublimit_alert_from;
+    near.then_some(ComparisonWarning::NearSublimit)
+        .into_iter()
+        .collect()
 }
 
 fn confidence(reasons: &[ConfidenceReason]) -> Confidence {

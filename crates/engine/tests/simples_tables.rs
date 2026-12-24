@@ -4,8 +4,8 @@ mod common;
 
 use common::{brl, fraction_pct, pct, reference_input, rules_2027};
 use engine::{
-    Annex, Apportionment, CalcError, ComparisonInput, Fraction, HybridBase, IssCap, Rules,
-    Settings, SimplesBracket, compare, effective_rate,
+    Annex, Apportionment, CalcError, ComparisonInput, ComparisonWarning, Fraction, HybridBase,
+    IssCap, Rules, Settings, SimplesBracket, compare, effective_rate,
 };
 use rust_decimal_macros::dec;
 
@@ -117,6 +117,39 @@ fn rbt12_above_the_sublimit_is_refused() {
     effective_rate(&rules(), Annex::III, limit).expect("the sublimit itself is inside");
     let error = effective_rate(&rules(), Annex::III, brl(dec!(3600000.01))).expect_err("above");
     assert_eq!(error.code(), "RBT12_ABOVE_SUBLIMIT");
+    assert!(error.needs_manual_review());
+}
+
+/// The accountant's answer: warn from R$ 3 million on, and leave the numbers alone.
+#[test]
+fn warns_near_the_sublimit_from_the_amount_the_accountant_chose() {
+    let at = |rbt12, settings: &Settings, rules: &Rules| {
+        let input = ComparisonInput {
+            rbt12: brl(rbt12),
+            ..capped_input()
+        };
+        compare(&input, rules, settings).expect("computes")
+    };
+    let default = Settings::default();
+    assert_eq!(at(dec!(2999999.99), &default, &rules()).warnings, []);
+    let near = at(dec!(3000000), &default, &rules());
+    assert_eq!(near.warnings, [ComparisonWarning::NearSublimit]);
+
+    let later = Settings {
+        sublimit_alert_from: brl(dec!(3400000)),
+        ..Settings::default()
+    };
+    let quiet = at(dec!(3000000), &later, &rules());
+    assert_eq!(quiet.warnings, []);
+    assert_eq!(quiet.confidence, near.confidence);
+    assert_eq!(quiet.hybrid_result, near.hybrid_result);
+
+    // Rules without a sublimit have nothing to be near of.
+    let without_sublimit = Rules {
+        revenue_sublimit: None,
+        ..rules()
+    };
+    assert_eq!(at(dec!(3000000), &default, &without_sublimit).warnings, []);
 }
 
 #[test]

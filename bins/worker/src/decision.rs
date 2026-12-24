@@ -22,6 +22,9 @@ pub enum DecisionWarning {
     LowConfidence,
     /// The calculation used legal rules no accountant has checked.
     RulesNotValidated,
+    /// The RBT12 is close to the revenue sublimit, so the company may leave the situation the
+    /// comparison describes.
+    NearSublimit,
     /// A newer comparison for the same semester recommends the other regime.
     RecommendationChanged,
 }
@@ -81,6 +84,7 @@ impl TryFrom<DecisionRow> for Decision {
                 DecisionWarning::LowConfidence,
             ),
             (!row.rules_validated, DecisionWarning::RulesNotValidated),
+            (row.near_sublimit, DecisionWarning::NearSublimit),
             (
                 latest != recommendation,
                 DecisionWarning::RecommendationChanged,
