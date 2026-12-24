@@ -12,7 +12,7 @@ A Fase 1 responde a duas perguntas a partir das notas fiscais da empresa:
 | Parte | Situação |
 | --- | --- |
 | `crates/engine`: alíquota efetiva do Simples, comparador puro × híbrido, agregação das notas e configurações do contador | Pronto e testado com o caso de referência |
-| `crates/nfe-parser`: leitura de NF-e, NFC-e e cancelamentos | Pronto e testado com XMLs sintéticos; NFS-e nacional pendente |
+| `crates/nfe-parser`: leitura de NF-e, NFC-e, NFS-e nacional e cancelamentos | Pronto e testado com XMLs sintéticos; falta conferir com notas reais |
 | `crates/job-queue`: fila de tarefas no Postgres | Pronta, com implementação em memória para testes |
 | `crates/db`: acesso ao banco com queries checadas na compilação | Escritórios, empresas, importação, regras legais, classificação de clientes, configurações e cálculos |
 | `crates/storage`: arquivos no S3 (SeaweedFS local, Supabase Storage em produção) | Pronto |
@@ -37,7 +37,7 @@ bins/
   worker/       consome a fila: import, recalculation, report, purge
 migrations/     SQL aplicado em ordem pelo worker
 rules/          regras legais, um arquivo JSON por versão
-fixtures/xml/   XMLs sintéticos para testes (nunca dados reais)
+fixtures/xml/   XMLs sintéticos para testes (nunca dados reais); services/ tem as notas de serviço
 dev/seaweedfs/  credenciais de desenvolvimento e criação do bucket
 dev/rules/      alíquotas de teste de 2026, só para desenvolvimento
 ```
@@ -53,6 +53,19 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
 3. Cada XML é lido, conferido com o CNPJ da empresa (entrada, saída ou de outra empresa) e guardado comprimido em `xml/<empresa>/<sha256>.xml.gz` até 31/12 do quinto ano seguinte à emissão.
 4. Notas, duplicatas e cancelamentos vão para o banco. A chave é `(empresa, chave de acesso)`, então reimportar o mesmo ZIP não duplica nada, e um cancelamento que chega antes da nota é aplicado quando a nota chegar.
 5. O lote guarda os contadores e até mil erros por arquivo, com o código estável de cada um. ZIP inválido encerra o lote como `failed` sem novas tentativas; falha de banco ou storage devolve o job para a fila.
+
+### Como a nota de serviço (NFS-e) é lida
+
+O leitor aceita a NFS-e do **padrão nacional** (raiz `NFSe`), nos leiautes 1.00, 1.01 (NT 004) e 1.02 (NT 009), que funcionam em paralelo. As que têm leiaute próprio da prefeitura dão `UNSUPPORTED_TYPE`.
+
+- **Competência:** a nota conta no mês do serviço (`dCompet`), não no da emissão. Um serviço de março com nota emitida em abril entra em março. O campo no banco é `accrual_date`, e nas outras notas ele é a data de emissão.
+- **Quem vendeu:** é o prestador (`prest`), mesmo quando quem emite é o cliente. Um prestador pessoa física ou do exterior fica sem CNPJ.
+- **Valor:** preço do serviço menos o desconto incondicionado. O imposto retido pelo cliente faz parte do preço, então o valor líquido (`vLiq`) não é usado.
+- **Crédito das compras:** o regime do prestador vem de `opSimpNac` e `regApIBSCBSSN`. O do Simples puro dá só o que ele deve no DAS (`gTribSN`). O leiaute 1.01 não traz esses campos, então a compra de um prestador do Simples nesse leiaute fica sem crédito e é contada em `simples_suppliers_without_tax_count`, que aparece no relatório.
+- **Exportação:** serviço com `tribISSQN` = 3 fica fora da comparação, como a mercadoria exportada.
+- **Substituição:** a nota nova traz a chave da antiga, e a antiga é cancelada mesmo que o evento não esteja no ZIP. Sem isso, o mesmo serviço contaria duas vezes.
+- **Eventos:** só os quatro que cancelam são lidos (a pedido, por substituição, deferido pelo fisco e de ofício). Os outros, como a confirmação do cliente, dão `UNSUPPORTED_TYPE`.
+- **Ambiente de teste:** nota ou evento de homologação (`tpAmb` = 2) dá `TEST_DOCUMENT`. Vale também para a NF-e.
 
 ### Como o comparador usa as notas
 
@@ -153,6 +166,7 @@ Limitações atuais:
 - Uma empresa sazonal, que fecha em algum mês, também recebe o aviso de mês sem venda.
 - Acima do sublimite de R$ 3,6 milhões, a análise é manual.
 - A redução de alíquota vale igual para as vendas a consumidor e a empresas.
+- Na NFS-e, o reembolso de despesas de terceiros (`vAjusteBC`) conta como receita, e o dígito verificador da chave não é conferido.
 - Bares, restaurantes, hotéis e imóveis têm regimes específicos, com outras reduções e regras de crédito, que o sistema ainda não calcula nem avisa. O mesmo vale para substituição tributária e para empresa com mais de um anexo.
 - Venda a comercial exportadora (CFOPs 5501, 5502, 6501 e 6502) conta como venda interna.
 
@@ -230,7 +244,7 @@ cargo run -p worker -- dev-import --cnpj 12345678000199 --zip $env:TEMP\notas.zi
 
 Com `--now` basta o Docker estar no ar: o próprio comando faz a importação e termina, sem precisar do worker rodando. O `cargo` também não é um serviço, ele só compila e executa o programa.
 
-O resultado esperado com os fixtures é `total: 6`, `new_documents: 2`, `cancellations: 1`, `ignored: 0` e `failed: 3`. As três falhas são esperadas: `NOT_AUTHORIZED` (nota sem protocolo de autorização), `UNSUPPORTED_TYPE` (CT-e) e `NOT_IMPLEMENTED` (NFS-e nacional, ainda pendente). Rodar de novo dá `duplicated: 3` (as duas notas e o cancelamento) e nenhuma nota nova.
+O resultado esperado com os fixtures é `total: 5`, `new_documents: 2`, `cancellations: 1`, `ignored: 0` e `failed: 2`. As duas falhas são esperadas: `NOT_AUTHORIZED` (nota sem protocolo de autorização) e `UNSUPPORTED_TYPE` (CT-e). Rodar de novo dá `duplicated: 3` (as duas notas e o cancelamento) e nenhuma nota nova.
 
 Pela fila, como em produção: sem `--now` o comando só envia o ZIP e cria o job. Deixe o worker rodando em outro terminal (com as mesmas variáveis):
 
@@ -280,6 +294,16 @@ cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 
 ```
 
 O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro: `144.00` contra `131.16` do híbrido. A confiança sai `Low`, por três motivos: `ShortPeriod` (um mês só), `MissingPurchases` (comércio sem nenhuma compra) e `MissingSales` (R$ 150 no mês dão R$ 1.800 no ano, longe dos R$ 84.000 esperados para um RBT12 de R$ 120.000).
+
+**Empresa de serviços.** A pasta `fixtures/xml/services` tem as notas de março de 2027 de um prestador do Anexo III:
+
+```powershell
+Compress-Archive -Path fixtures\xml\services\*.xml -DestinationPath $env:TEMP\servicos.zip -Force
+cargo run -p worker -- dev-import --cnpj 23456789000100 --annex III --name "Prestador Exemplo" --zip $env:TEMP\servicos.zip --now
+cargo run -p worker -- dev-compare --cnpj 23456789000100 --from 2027-03-01 --to 2027-03-31 --rules-on 2027-07-01 --rbt12 120000 --now
+```
+
+A importação dá `total: 9`, `new_documents: 8`, `cancellations: 1` e `failed: 0`. A comparação usa R$ 12.000 de vendas: ficam fora a nota cancelada (R$ 5.000), a substituída (R$ 1.800) e a exportação (R$ 4.000), que gera um alerta. O resultado é `9677.10` no puro contra `9587.06` no híbrido, com recomendação do puro e ponto de equilíbrio em 88,39%. Hoje, 79,17% das vendas vão para empresas; com 10 pontos a mais, a recomendação mudaria.
 
 Para marcar um cliente CNPJ como Simples, ou confirmar que ele é do regime regular:
 

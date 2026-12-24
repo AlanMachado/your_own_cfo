@@ -38,6 +38,10 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Nota fiscal / documento fiscal | `FiscalDocument` |
 | Chave de acesso | `access_key` |
 | Emitente / destinatário | `issuer` / `recipient` |
+| Nota de serviço nacional (prestador / tomador) | `NfseNational`, `nfse_national` (`issuer` / `recipient`) |
+| Competência | `accrual_date` |
+| Serviço exportado | `exported_service` |
+| Nota que a NFS-e substitui | `replaces` |
 | Duplicata | `Installment` |
 | Entrada / saída | `Direction::Inbound` / `Direction::Outbound` |
 | Cancelamento | `CancellationEvent` |
@@ -138,6 +142,8 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
   ```
   O CI falha (`cargo sqlx prepare --check`) se `.sqlx/` estiver desatualizado.
 - Arquivos (ZIPs enviados, XMLs originais, relatórios) passam pelo `storage::BlobStore`. Localmente é o SeaweedFS do `docker-compose.yml`; em produção, o Supabase Storage pela API S3. Não use MinIO: o projeto parou de publicar imagens.
+- **Período é por competência:** toda busca de notas usa `accrual_date`, nunca `issued_at`, que serve só para o prazo de guarda.
+- **NFS-e:** o leitor (`nfe-parser/src/nfse.rs`) aceita os leiautes 1.00, 1.01 e 1.02 ao mesmo tempo. Antes de ler um campo novo, confira o caminho no XSD ou na nota técnica do portal gov.br/nfse. O regime do prestador vira os mesmos códigos da NF-e (`CRT` e `tpRegimeIBSCBS`), para o motor tratar as duas do mesmo jeito.
 - O conteúdo enviado pelo usuário é hostil até prova em contrário: o ZIP passa pelos limites de `safe_zip` e o XML pelo limite de profundidade do `nfe-parser`.
 
 ## Testes
