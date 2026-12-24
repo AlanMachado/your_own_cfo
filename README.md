@@ -70,9 +70,16 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
    - compra de fornecedor do Simples puro: o crédito é só o que ele deve no DAS (`gTribSN`);
    - compra de MEI ou sem imposto informado: sem crédito;
    - devolução de compra: reduz a compra e o crédito;
-   - notas de ajuste, de crédito e de débito: ficam de fora e aparecem em `needs_review_count`.
+   - notas de ajuste, de crédito e de débito: ficam de fora e aparecem em `needs_review_count`;
+   - exportação (CFOP que começa com 7): fica fora da comparação e do RBT12 calculado, e aparece em `export_sales` com o alerta `ExportSales`. Ela não paga CBS e IBS em nenhum dos regimes, então a diferença entre eles não muda. As compras ligadas a ela continuam na conta.
 
    O valor da venda é produtos + serviços + frete + seguro + outras despesas − descontos, sem IPI nem ICMS-ST.
+
+   **Alíquota reduzida.** Alguns produtos e serviços pagam menos CBS e IBS no regime regular: 30% menos, 60% menos ou zero (LC 214/2025, arts. 125, 127, 128 e 143). O contador informa que parte das vendas está em cada redução (`reduced_sales`), e o resto paga a alíquota cheia. A redução vale só no híbrido: no puro, a alíquota do anexo cobre qualquer venda. O sistema não descobre isso sozinho pelas notas, e esquecer de marcar pode inverter a recomendação. Por isso, o relatório diz quando nenhuma venda foi marcada.
+
+   **Saldo credor.** Quando os créditos das compras passam da CBS e do IBS devidos no híbrido, a sobra aparece em `credit_balance`, com o alerta `CreditBalance`. O contador decide se ela conta como ganho ou fica fora do resultado.
+
+   **Sensibilidade.** `sensitivity` mostra o ganho anual e a recomendação com 10 pontos a menos e a mais de vendas para empresas.
 5. A confiança (RN-10) só é alta quando nada a limita. Os motivos ficam em `confidence_reasons`, e vale o limite mais baixo:
 
    | Motivo | Quando | Confiança máxima |
@@ -102,6 +109,8 @@ A lei é igual para todos e fica em `rule_set`. O que é interpretação ou crit
 | `minimum_annual_gain`: ganho anual mínimo para recomendar o híbrido (RN-15) | valor em reais | R$ 0,00 |
 | `minimum_sales_coverage`: parte do RBT12 digitado que as vendas do período, levadas a um ano, precisam alcançar (RN-10) | percentual; 0% desliga a verificação | 70% |
 | `sublimit_alert_from`: RBT12 a partir do qual avisar que o sublimite está perto (RN-02) | valor em reais | R$ 3.000.000,00 |
+| `reduced_sales`: parte das vendas internas em cada redução de alíquota | percentual para `regulated_professions` (30% menos), `essential_items` (60% menos) e `zero_rated` (zero); a soma não passa de 100% | nenhuma |
+| `credit_balance`: o que fazer com os créditos que sobram no híbrido | `count_as_gain` (conta como ganho), `ignore` (fica fora do resultado) | `count_as_gain` |
 
 - Toda mudança registra quem fez, quando e por quê. As versões antigas ficam em `settings_change`.
 - Cada cálculo guarda as configurações que usou e de onde veio cada uma. Mudar depois não altera os cálculos antigos.
@@ -117,6 +126,7 @@ O arquivo `rules/2027.1.json` tem os cinco anexos, com seis faixas cada:
 
 - **Teto do ISS:** na 5ª faixa dos Anexos III e IV, o ISS para em 5% da receita. O que sobra da alíquota efetiva é dividido com fatias próprias de CBS e IBS (RN-02).
 - **Sublimite:** acima de R$ 3,6 milhões de RBT12, o ICMS, o ISS e o IBS saem do DAS. Por decisão do contador, o sistema não recomenda nenhum regime nesse caso: a comparação é recusada com `RBT12_ABOVE_SUBLIMIT`, que a tela traduz como "precisa de análise manual", e a tarefa da fila falha de vez, sem novas tentativas.
+- **Reduções de alíquota:** quanto cada redução tira da CBS e do IBS. Quais vendas se enquadram é escolha do contador (`reduced_sales`).
 - **Perto do sublimite:** a partir de R$ 3 milhões (configurável), o cálculo sai normalmente, com o alerta `NearSublimit`, que também aparece na decisão e no relatório.
 
 ### Como a decisão do contador é registrada
@@ -137,7 +147,14 @@ O sistema recomenda, e quem decide é o contador (RN-16). Cada decisão guarda a
 
 Registrar a decisão aqui **não faz a opção pelo híbrido**. Ela continua sendo feita no Portal do Simples Nacional, dentro do prazo legal, que o sistema ainda não acompanha.
 
-Limitações atuais: devoluções não passam pelo filtro de CFOP; uma empresa sazonal, que fecha em algum mês, também recebe o aviso de mês sem venda; acima do sublimite de R$ 3,6 milhões, a análise é manual.
+Limitações atuais:
+
+- Devoluções não passam pelo filtro de CFOP.
+- Uma empresa sazonal, que fecha em algum mês, também recebe o aviso de mês sem venda.
+- Acima do sublimite de R$ 3,6 milhões, a análise é manual.
+- A redução de alíquota vale igual para as vendas a consumidor e a empresas.
+- Bares, restaurantes, hotéis e imóveis têm regimes específicos, com outras reduções e regras de crédito, que o sistema ainda não calcula nem avisa. O mesmo vale para substituição tributária e para empresa com mais de um anexo.
+- Venda a comercial exportadora (CFOPs 5501, 5502, 6501 e 6502) conta como venda interna.
 
 ## Como rodar no Windows (PowerShell)
 
@@ -252,9 +269,11 @@ Se o banco ainda tem as regras antigas de desenvolvimento, o primeiro comando re
 cargo run -p worker -- load-rules --file rules/2027.1.json --replaces dev-2027-annex-i-unvalidated
 ```
 
+Quem já tinha carregado a versão `2027.1` precisa carregar de novo, porque ela ganhou as reduções de alíquota. Sem isso, marcar vendas com alíquota reduzida dá o erro `MISSING_RATE_REDUCTION`.
+
 O primeiro tem as regras de 2027, que começam em 01/03/2027 por causa do adiamento decidido no STF (ainda sem referendo do plenário). O segundo tem só as alíquotas de teste, que servem para ler as notas emitidas antes disso.
 
-Depois de importar as notas (passo 4), compare um período. O `--rules-on` é o dia em que a opção passaria a valer: 01/07/2027 para quem decide na janela de março. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas importadas. Para uma empresa nova, acrescente `--activity-start` com a data de abertura do CNPJ (`AAAA-MM-DD`). Os dois valores são gravados na empresa a cada comando, e omitir um deles o apaga:
+Depois de importar as notas (passo 4), compare um período. O `--rules-on` é o dia em que a opção passaria a valer: 01/07/2027 para quem decide na janela de março. O `--rbt12` é opcional e não inclui exportação; sem ele, o RBT12 vem das notas importadas. Para uma empresa nova, acrescente `--activity-start` com a data de abertura do CNPJ (`AAAA-MM-DD`). Os dois valores são gravados na empresa a cada comando, e omitir um deles o apaga:
 
 ```powershell
 cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 2027-01-31 --rules-on 2027-07-01 --rbt12 120000 --now
@@ -305,6 +324,15 @@ cargo run -p worker -- dev-settings --cnpj 12345678000199 --inherit sale-cfops -
 
 Repita o `dev-compare` depois de cada mudança para ver o efeito. Com `excluding-icms-iss`, o híbrido passa de `131.16` para `131.33`. Com `--minimum-sales-coverage-percent 0`, o motivo `MissingSales` some; a confiança continua `Low`, porque os fixtures não têm nenhuma compra válida. As outras opções aparecem com `cargo run -p worker -- dev-settings --help`.
 
+Para marcar vendas com alíquota reduzida, informe o percentual das vendas em cada redução. O que faltar para 100% paga a alíquota cheia, e `none` desmarca tudo:
+
+```powershell
+cargo run -p worker -- dev-settings --cnpj 12345678000199 --reduced-sales "essential-items=100" --by "Ana" --reason "so vende medicamento"
+cargo run -p worker -- dev-settings --cnpj 12345678000199 --reduced-sales "essential-items=40,zero-rated=10" --by "Ana" --reason "mercadinho"
+```
+
+Com os fixtures, o híbrido passa de `131.16` para `139.08` no primeiro caso e para `135.70` no segundo; o puro continua em `144.00`. Para deixar o saldo credor fora do resultado, use `--credit-balance ignore`. Os fixtures não têm crédito, então nada muda neles.
+
 ### 8. Registrar a decisão do contador
 
 Depois de um `dev-compare`, registre o regime escolhido. A decisão usa o último cálculo da empresa; para usar outro, passe o `calculation_id` dele em `--calculation`:
@@ -321,7 +349,7 @@ cargo run -p worker -- dev-decide --cnpj 12345678000199
 
 ### 9. Gerar o relatório em PDF
 
-O relatório tem até duas páginas: recomendação, decisão do contador, números, confiança, premissas, critérios e regras usadas. Usa o último cálculo da empresa; para outro, passe `--calculation`:
+O relatório tem duas páginas, ou três quando muitos alertas e critérios aparecem juntos: recomendação, decisão do contador, números, sensibilidade, confiança, premissas, critérios e regras usadas. Usa o último cálculo da empresa; para outro, passe `--calculation`:
 
 ```powershell
 cargo run -p worker -- dev-report --cnpj 12345678000199 --out relatorio.pdf
