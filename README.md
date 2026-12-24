@@ -59,6 +59,8 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
 1. As regras legais (CBS, IBS e faixas do Simples) ficam no banco como um conjunto com vigência e fonte (`rule_set`), carregado de um arquivo JSON. Dois conjuntos não podem valer nas mesmas datas. Veja "Como as regras legais são validadas".
 2. O job `recalculation` recebe `{"company_id", "period_from", "period_to"}` (datas inclusivas, horário de Brasília) e usa o conjunto de regras vigente no primeiro dia do período. Para decidir um semestre futuro com notas passadas, `rules_on` diz em que dia a opção passa a valer, e as regras desse dia são usadas.
 3. O RBT12 é o digitado na empresa. Sem ele, é a receita das notas importadas, menos as devoluções, em 12 meses. A partir de 2027, essa janela termina um mês antes: para março de 2027, vai de fevereiro de 2026 a janeiro de 2027. Quando `rules_on` é posterior ao período, são os 12 meses que terminam com ele.
+
+   **Empresa nova.** Com a data de abertura informada, o RBT12 segue a regra de início de atividade: 1ª faixa nos dois primeiros meses e, do 3º ao 13º, a média mensal até então × 12. O mês de abertura conta inteiro. Em um período mais longo, vale o último mês dele. O período também passa a começar na abertura, para não diluir o ganho anual. Uma nota emitida antes da abertura indica data errada, e a comparação é recusada. Sem a data, uma empresa nova parece uma empresa antiga com notas faltando.
 4. As notas do período, sem as canceladas, são separadas pela direção da mercadoria (`tpNF`) e pela finalidade (`finNFe`):
    - venda com CPF ou sem destinatário: consumidor final;
    - venda a CNPJ marcado como Simples: também conta como consumidor final;
@@ -79,9 +81,12 @@ O código (nomes, comentários, mensagens de erro e logs) é escrito em inglês.
    | `SomeUnclassifiedSales` | de 70% a 90% das vendas classificadas | média |
    | `ManyUnclassifiedSales` | menos de 70% das vendas classificadas | baixa |
    | `NearBreakEven` | `s` a menos de 5 pontos do ponto de equilíbrio | baixa |
+   | `EmptyMonths` | algum mês inteiro do período sem nota de venda | média |
    | `MissingSales` | vendas do período, levadas a um ano, abaixo do mínimo esperado para o RBT12 digitado | baixa |
+   | `IncompleteRbt12` | RBT12 vindo das notas, com algum mês inteiro sem venda | baixa |
+   | `MissingPurchases` | comércio ou indústria (Anexos I e II) sem nenhuma compra importada | baixa |
 
-   Contam como classificadas as vendas a pessoa física e a clientes que o contador marcou. Um CNPJ que ficou no padrão conta como suposição. O `MissingSales` não se aplica ao RBT12 calculado, que vem das mesmas notas. A confiança não muda os valores nem a recomendação.
+   Contam como classificadas as vendas a pessoa física e a clientes que o contador marcou. Um CNPJ que ficou no padrão conta como suposição. O `MissingSales` não se aplica ao RBT12 calculado, que vem das mesmas notas. Os meses sem venda ficam em `empty_months` e `rbt12_empty_months`, e o relatório os lista. O `MissingPurchases` existe porque, sem os créditos das compras, o híbrido parece pior do que é. A confiança não muda os valores nem a recomendação.
 6. O cálculo fica guardado em `calculation`, com as entradas, as configurações usadas, a versão das regras, se elas foram validadas e a versão do motor (RN-13).
 
 ### O que o contador configura
@@ -132,7 +137,7 @@ O sistema recomenda, e quem decide é o contador (RN-16). Cada decisão guarda a
 
 Registrar a decisão aqui **não faz a opção pelo híbrido**. Ela continua sendo feita no Portal do Simples Nacional, dentro do prazo legal, que o sistema ainda não acompanha.
 
-Limitações atuais: devoluções não passam pelo filtro de CFOP; um período de 12 meses com algum mês sem notas não é apontado; empresas com menos de 14 meses ainda não são tratadas; acima do sublimite de R$ 3,6 milhões, a análise é manual.
+Limitações atuais: devoluções não passam pelo filtro de CFOP; uma empresa sazonal, que fecha em algum mês, também recebe o aviso de mês sem venda; acima do sublimite de R$ 3,6 milhões, a análise é manual.
 
 ## Como rodar no Windows (PowerShell)
 
@@ -249,13 +254,13 @@ cargo run -p worker -- load-rules --file rules/2027.1.json --replaces dev-2027-a
 
 O primeiro tem as regras de 2027, que começam em 01/03/2027 por causa do adiamento decidido no STF (ainda sem referendo do plenário). O segundo tem só as alíquotas de teste, que servem para ler as notas emitidas antes disso.
 
-Depois de importar as notas (passo 4), compare um período. O `--rules-on` é o dia em que a opção passaria a valer: 01/07/2027 para quem decide na janela de março. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas importadas:
+Depois de importar as notas (passo 4), compare um período. O `--rules-on` é o dia em que a opção passaria a valer: 01/07/2027 para quem decide na janela de março. O `--rbt12` é opcional; sem ele, o RBT12 vem das notas importadas. Para uma empresa nova, acrescente `--activity-start` com a data de abertura do CNPJ (`AAAA-MM-DD`). Os dois valores são gravados na empresa a cada comando, e omitir um deles o apaga:
 
 ```powershell
 cargo run -p worker -- dev-compare --cnpj 12345678000199 --from 2027-01-01 --to 2027-01-31 --rules-on 2027-07-01 --rbt12 120000 --now
 ```
 
-O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro: `144.00` contra `131.16` do híbrido. A confiança sai `Low`, por dois motivos: `ShortPeriod` (um mês só) e `MissingSales` (R$ 150 no mês dão R$ 1.800 no ano, longe dos R$ 84.000 esperados para um RBT12 de R$ 120.000).
+O resultado traz a recomendação, o `b2b_share` (s), o `break_even` (s*), os quatro cenários e a memória de cálculo em português. Com os fixtures, só a NFC-e de R$ 150 entra (a NF-e 55 foi cancelada), e a recomendação é o Simples puro: `144.00` contra `131.16` do híbrido. A confiança sai `Low`, por três motivos: `ShortPeriod` (um mês só), `MissingPurchases` (comércio sem nenhuma compra) e `MissingSales` (R$ 150 no mês dão R$ 1.800 no ano, longe dos R$ 84.000 esperados para um RBT12 de R$ 120.000).
 
 Para marcar um cliente CNPJ como Simples, ou confirmar que ele é do regime regular:
 
@@ -298,7 +303,7 @@ Para voltar a herdar do escritório, use `--inherit`:
 cargo run -p worker -- dev-settings --cnpj 12345678000199 --inherit sale-cfops --by "Ana" --reason "volta ao padrao"
 ```
 
-Repita o `dev-compare` depois de cada mudança para ver o efeito. Com `excluding-icms-iss`, o híbrido passa de `131.16` para `131.33`. Com `--minimum-sales-coverage-percent 0`, a confiança passa de `Low` para `Medium`. As outras opções aparecem com `cargo run -p worker -- dev-settings --help`.
+Repita o `dev-compare` depois de cada mudança para ver o efeito. Com `excluding-icms-iss`, o híbrido passa de `131.16` para `131.33`. Com `--minimum-sales-coverage-percent 0`, o motivo `MissingSales` some; a confiança continua `Low`, porque os fixtures não têm nenhuma compra válida. As outras opções aparecem com `cargo run -p worker -- dev-settings --help`.
 
 ### 8. Registrar a decisão do contador
 
