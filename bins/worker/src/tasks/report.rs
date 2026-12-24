@@ -84,6 +84,7 @@ fn render(
         period: (source.period_from, source.period_to),
         semester: semester_of(input.rules_on),
         rbt12_invoices: input.rbt12_invoices,
+        activity_started_on: input.activity_started_on,
         input: &input.aggregation.input,
         summary: &input.aggregation.summary,
         settings: &input.settings,

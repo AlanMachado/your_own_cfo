@@ -18,9 +18,9 @@ pub struct EffectiveRate {
 
 /// `EffectiveRate = (RBT12 × NominalRate − Deduction) ÷ RBT12`.
 ///
-/// With RBT12 equal to zero (no revenue in the previous 12 months), uses the first bracket's
-/// nominal rate. The start-of-activity proportional rule comes later. Above the revenue sublimit
-/// the calculation is refused, because ICMS, ISS and IBS leave the DAS.
+/// With RBT12 equal to zero (no revenue yet, or the first two months of activity), uses the
+/// first bracket's nominal rate. Above the revenue sublimit the calculation is refused, because
+/// ICMS, ISS and IBS leave the DAS.
 pub fn effective_rate(
     rules: &Rules,
     annex: Annex,

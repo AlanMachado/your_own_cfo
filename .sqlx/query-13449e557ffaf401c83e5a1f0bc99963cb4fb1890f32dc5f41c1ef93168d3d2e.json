@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, office_id, cnpj, legal_name, annex, rbt12, default_due_days\n             FROM company WHERE office_id = $1 AND cnpj = $2",
+  "query": "SELECT id, office_id, cnpj, legal_name, annex, rbt12, activity_started_on,\n                  default_due_days\n             FROM company WHERE office_id = $1 AND cnpj = $2",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,17 @@
       },
       {
         "ordinal": 6,
+        "name": "activity_started_on",
+        "type_info": "Date",
+        "origin": {
+          "Table": {
+            "table": "company",
+            "name": "activity_started_on"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
         "name": "default_due_days",
         "type_info": "Int2",
         "origin": {
@@ -94,8 +105,9 @@
       false,
       false,
       true,
+      true,
       false
     ]
   },
-  "hash": "8ae9e10099e8c227b47aab3cbdef3e0ed6684020d93ccf7765470931abd51583"
+  "hash": "13449e557ffaf401c83e5a1f0bc99963cb4fb1890f32dc5f41c1ef93168d3d2e"
 }

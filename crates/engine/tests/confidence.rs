@@ -7,8 +7,8 @@ use std::num::NonZeroU32;
 
 use common::{brl, reference_input, rules_2027};
 use engine::{
-    ComparisonInput, Confidence, ConfidenceReason, Fraction, PeriodLength, Rbt12Source, Settings,
-    compare,
+    Annex, ComparisonInput, Confidence, ConfidenceReason, Fraction, PeriodLength, Rbt12Source,
+    Settings, YearMonth, compare,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -126,6 +126,7 @@ fn one_small_invoice_in_a_month_is_not_trusted() {
         c.confidence_reasons,
         [
             ConfidenceReason::ShortPeriod,
+            ConfidenceReason::MissingPurchases,
             ConfidenceReason::MissingSales
         ]
     );
@@ -142,4 +143,92 @@ fn one_small_invoice_in_a_month_is_not_trusted() {
             ("R$ 120.000,00 × 70%", brl(dec!(84000.00))),
         ]
     );
+}
+
+#[test]
+fn a_year_with_an_empty_month_is_at_most_medium() {
+    let input = ComparisonInput {
+        empty_months: vec![YearMonth::new(2027, 5).expect("month")],
+        ..full_year()
+    };
+    check(&input, Confidence::Medium, &[ConfidenceReason::EmptyMonths]);
+}
+
+/// With the RBT12 also coming from those invoices, the rate itself may be wrong.
+#[test]
+fn an_rbt12_from_invoices_with_empty_months_is_low() {
+    let input = ComparisonInput {
+        rbt12_source: Rbt12Source::Computed,
+        rbt12_empty_months: vec![YearMonth::new(2027, 5).expect("month")],
+        ..full_year()
+    };
+    check(
+        &input,
+        Confidence::Low,
+        &[ConfidenceReason::IncompleteRbt12],
+    );
+}
+
+#[test]
+fn a_shop_without_purchases_is_low_and_a_service_company_is_not() {
+    let without_purchases = |annex| ComparisonInput {
+        annex,
+        purchases_with_credit: brl(dec!(0)),
+        cbs_ibs_credits: brl(dec!(0)),
+        ..full_year()
+    };
+    // Same rates under every annex, to change nothing but the kind of company.
+    let mut rules = rules_2027();
+    let shop = rules.brackets[0].clone();
+    rules.brackets = [Annex::I, Annex::II, Annex::III]
+        .into_iter()
+        .map(|annex| engine::SimplesBracket {
+            annex,
+            ..shop.clone()
+        })
+        .collect();
+    for (annex, missing) in [(Annex::I, true), (Annex::II, true), (Annex::III, false)] {
+        let c = compare(&without_purchases(annex), &rules, &Settings::default()).expect("computes");
+        assert_eq!(
+            c.confidence_reasons
+                .contains(&ConfidenceReason::MissingPurchases),
+            missing,
+            "{annex:?}"
+        );
+    }
+}
+
+/// Start of activity (RN-02): the proportional RBT12 sets the bracket and is explained.
+#[test]
+fn proportional_rbt12_is_shown_in_the_trace() {
+    // R$ 45,000 in 3 months: R$ 180,000 a year.
+    let revenue = brl(dec!(45000));
+    let input = ComparisonInput {
+        rbt12: months(3).annualize(revenue),
+        rbt12_source: Rbt12Source::Proportional {
+            revenue,
+            period: months(3),
+        },
+        period: months(3),
+        ..full_year()
+    };
+    let c = compare(&input, &rules_2027(), &Settings::default()).expect("computes");
+    assert_eq!(c.trace[0].rule, "RN-02");
+    assert_eq!(c.trace[0].formula, "R$ 45.000,00 × 12 ÷ 3");
+    assert_eq!(c.trace[0].value, brl(dec!(180000)));
+    // It comes from the invoices, so it says nothing about missing ones.
+    assert_eq!(c.confidence_reasons, [ConfidenceReason::ShortPeriod]);
+}
+
+#[test]
+fn first_two_months_of_activity_use_the_first_bracket() {
+    let input = ComparisonInput {
+        rbt12: brl(dec!(0)),
+        rbt12_source: Rbt12Source::FirstBracket,
+        period: months(1),
+        ..reference_input(dec!(5000), dec!(5000))
+    };
+    let c = compare(&input, &rules_2027(), &Settings::default()).expect("computes");
+    assert_eq!(c.effective_rate.bracket, 1);
+    assert_eq!(c.pure_result, brl(dec!(2970.00)));
 }

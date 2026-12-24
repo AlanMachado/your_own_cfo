@@ -225,6 +225,13 @@ async fn rbt12_is_computed_from_net_revenue_of_the_legal_window() {
             .confidence_reasons
             .contains(&ConfidenceReason::MissingSales)
     );
+    // The window has whole months without a sale, though.
+    assert!(
+        outcome
+            .comparison
+            .confidence_reasons
+            .contains(&ConfidenceReason::IncompleteRbt12)
+    );
 }
 
 #[tokio::test]

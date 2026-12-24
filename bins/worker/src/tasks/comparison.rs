@@ -10,8 +10,8 @@ use db::PgPool;
 use db::rules::{RuleSet, TestRates};
 use engine::{
     Aggregation, Annex, Apportionment, Buyer, CbsIbsRates, CompanyProfile, Comparison, Fraction,
-    IssCap, Money, PeriodInvoices, PeriodLength, Purchase, Rbt12Source, ResolvedSettings, Rules,
-    Sale, SimplesBracket, TaxRate, aggregate, compare,
+    IssCap, Money, Period, PeriodInvoices, PeriodLength, Purchase, Rbt12Source, ResolvedSettings,
+    Rules, Sale, SaleCfops, SimplesBracket, TaxRate, YearMonth, aggregate, compare,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -42,8 +42,11 @@ pub struct StoredInput {
     /// Date whose rules were applied.
     pub rules_on: NaiveDate,
     pub rbt12_source: Rbt12Source,
-    /// Invoices behind a computed RBT12.
+    /// Invoices behind an RBT12 that came from them.
     pub rbt12_invoices: Option<u32>,
+    /// Day the company was opened, when the accountant informed it.
+    #[serde(default)]
+    pub activity_started_on: Option<NaiveDate>,
     /// The accountant's settings when the calculation ran, and where each one came from.
     /// Changing them later does not affect this calculation.
     pub settings: ResolvedSettings,
@@ -99,6 +102,87 @@ fn projected_rbt12_window(period_to: NaiveDate) -> anyhow::Result<(NaiveDate, Na
         Some((start, period_to))
     };
     window().ok_or_else(|| anyhow!("invalid date {period_to}"))
+}
+
+/// Which revenue makes up an RBT12 that comes from the invoices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rbt12Basis {
+    /// The sum of twelve months.
+    TwelveMonths(NaiveDate, NaiveDate),
+    /// Start of activity: the average month since the company was opened, times 12.
+    SinceStart(NaiveDate, NaiveDate),
+    /// The first two months of activity have no average yet.
+    FirstBracket,
+}
+
+/// Chooses the RBT12 basis (RN-02).
+///
+/// `projected`: past invoices decide a later semester, whose own window is not complete.
+/// Otherwise the window is the one of the period's first month. While the company is in its
+/// first 13 months, it is the one of the period's last month, because the first ones have
+/// little or no history (LC 123, art. 18, § 2; CGSN Resolution 190/2026: 1st bracket in the
+/// 1st and 2nd months, and the average from the 3rd to the 13th).
+fn rbt12_basis(
+    period_from: NaiveDate,
+    period_to: NaiveDate,
+    projected: bool,
+    activity_start: Option<NaiveDate>,
+) -> anyhow::Result<Rbt12Basis> {
+    // The month of opening counts as a whole month, whatever the day.
+    let first_month = match activity_start {
+        Some(day) => Some(first_day_of_month(day)?),
+        None => None,
+    };
+    let started_after = |day: NaiveDate| first_month.is_some_and(|first| first > day);
+
+    let mut window = if projected {
+        projected_rbt12_window(period_to)?
+    } else {
+        rbt12_window(period_from)?
+    };
+    if !projected && started_after(window.0) {
+        window = rbt12_window(period_to)?;
+    }
+    let (from, to) = window;
+    Ok(match first_month {
+        Some(_) if started_after(to) => Rbt12Basis::FirstBracket,
+        Some(first) if first > from => Rbt12Basis::SinceStart(first, to),
+        _ => Rbt12Basis::TwelveMonths(from, to),
+    })
+}
+
+fn first_day_of_month(date: NaiveDate) -> anyhow::Result<NaiveDate> {
+    date.with_day(1)
+        .ok_or_else(|| anyhow!("invalid date {date}"))
+}
+
+fn year_month(date: NaiveDate) -> anyhow::Result<YearMonth> {
+    let parts = || {
+        Some((
+            u16::try_from(date.year()).ok()?,
+            u8::try_from(date.month()).ok()?,
+        ))
+    };
+    parts()
+        .and_then(|(year, month)| YearMonth::new(year, month))
+        .ok_or_else(|| anyhow!("invalid date {date}"))
+}
+
+/// Calendar months entirely between two days, both included.
+fn whole_months(from: NaiveDate, to: NaiveDate) -> anyhow::Result<Vec<YearMonth>> {
+    let end = to.succ_opt().ok_or_else(|| anyhow!("invalid date {to}"))?;
+    let mut month = year_month(from)?;
+    if from.day() != 1 {
+        month = month.next();
+    }
+    // The month of the day after the period is never complete.
+    let end = year_month(end)?;
+    let mut months = Vec::new();
+    while month < end {
+        months.push(month);
+        month = month.next();
+    }
+    Ok(months)
 }
 
 /// Whole calendar months when the period is made of them; days otherwise.
@@ -230,7 +314,10 @@ pub fn split_documents(
     let mut invoices = PeriodInvoices::default();
     for d in documents {
         let issued_by_company = d.issuer_cnpj.trim() == company_cnpj;
+        let issued_on = d.issued_at.with_timezone(&brasilia).date_naive();
+        let month = year_month(issued_on)?;
         let sale = || Sale {
+            month,
             amount: Money::new(d.revenue),
             buyer: if issued_by_company {
                 match (d.recipient_kind.as_deref(), &d.recipient_tax_id) {
@@ -255,7 +342,6 @@ pub fn split_documents(
                 Vec::new()
             },
         };
-        let issued_on = d.issued_at.with_timezone(&brasilia).date_naive();
         let test_rates = test_rates_on(test_periods, issued_on)?;
         // On an entry the company issues itself, the CRT is the company's, not the supplier's.
         let from_supplier = |code: Option<i16>| code.filter(|_| !issued_by_company);
@@ -285,6 +371,59 @@ pub fn split_documents(
     Ok(invoices)
 }
 
+/// The RBT12 of a calculation and where it came from.
+struct Rbt12 {
+    value: Money,
+    source: Rbt12Source,
+    invoices: Option<u32>,
+    empty_months: Vec<YearMonth>,
+}
+
+/// RBT12 from the invoices of its window. `open_from`: first day the company was open in it.
+fn rbt12_from_invoices(
+    basis: Rbt12Basis,
+    invoices: &PeriodInvoices,
+    open_from: NaiveDate,
+    cfops: &SaleCfops,
+) -> anyhow::Result<Rbt12> {
+    let (revenue, count) = invoices.net_revenue(cfops);
+    let (value, source, last) = match basis {
+        Rbt12Basis::TwelveMonths(_, last) => (revenue, Rbt12Source::Computed, last),
+        Rbt12Basis::SinceStart(first, last) => {
+            let period = period_length(first, last)?;
+            let source = Rbt12Source::Proportional { revenue, period };
+            (period.annualize(revenue), source, last)
+        }
+        Rbt12Basis::FirstBracket => bail!("the first bracket has no window"),
+    };
+    Ok(Rbt12 {
+        value,
+        source,
+        invoices: Some(count),
+        empty_months: invoices.months_without_sales(&whole_months(open_from, last)?, cfops),
+    })
+}
+
+/// A wrong date would silently drop invoices, so it is refused instead.
+async fn check_activity_start(
+    pool: &PgPool,
+    company_id: Uuid,
+    opened: NaiveDate,
+    period_to: NaiveDate,
+) -> anyhow::Result<()> {
+    if opened > period_to {
+        bail!("the company was opened on {opened}, after the period ends on {period_to}");
+    }
+    let opened_at = day_start(opened)?;
+    match db::comparison::first_invoice_at(pool, company_id).await? {
+        Some(first) if first < opened_at => {
+            let day = first.with_timezone(&opened_at.timezone()).date_naive();
+            bail!("the company has an invoice from {day}, before its activity start on {opened}")
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Runs the comparison for a company and period and stores it.
 pub async fn run(
     pool: &PgPool,
@@ -299,11 +438,17 @@ pub async fn run(
     if period_to < period_from {
         bail!("period_to {period_to} is before period_from {period_from}");
     }
-    let rules_on = rules_on.unwrap_or(period_from);
-    if rules_on < period_from {
-        bail!("rules_on {rules_on} is before period_from {period_from}");
+    if let Some(day) = rules_on.filter(|day| *day < period_from) {
+        bail!("rules_on {day} is before period_from {period_from}");
     }
     let company = db::companies::get_company(pool, company_id).await?;
+    let activity_start = company.activity_started_on;
+    if let Some(opened) = activity_start {
+        check_activity_start(pool, company_id, opened, period_to).await?;
+    }
+    // Time before the company existed would only dilute its results.
+    let period_from = activity_start.map_or(period_from, |opened| opened.max(period_from));
+    let rules_on = rules_on.unwrap_or(period_from).max(period_from);
     let annex = Annex::from_code(&company.annex)
         .ok_or_else(|| anyhow!("company has unknown annex {:?}", company.annex))?;
 
@@ -330,18 +475,30 @@ pub async fn run(
         split_documents(&documents, company.cnpj.trim(), &test_periods)
     };
 
-    let (rbt12, rbt12_source, rbt12_invoices) = match company.rbt12 {
-        Some(value) => (Money::new(value), Rbt12Source::Entered, None),
+    let rbt12 = match company.rbt12 {
+        Some(value) => Rbt12 {
+            value: Money::new(value),
+            source: Rbt12Source::Entered,
+            invoices: None,
+            empty_months: Vec::new(),
+        },
         None => {
-            let (start, last) = if rules_on > period_to {
-                projected_rbt12_window(period_to)?
-            } else {
-                rbt12_window(period_from)?
-            };
-            let (total, count) = load(start, last)
-                .await?
-                .net_revenue(&settings.values.sale_cfops);
-            (total, Rbt12Source::Computed, Some(count))
+            let projected = rules_on > period_to;
+            let basis = rbt12_basis(period_from, period_to, projected, activity_start)?;
+            match basis {
+                Rbt12Basis::FirstBracket => Rbt12 {
+                    value: Money::ZERO,
+                    source: Rbt12Source::FirstBracket,
+                    invoices: None,
+                    empty_months: Vec::new(),
+                },
+                Rbt12Basis::TwelveMonths(start, last) | Rbt12Basis::SinceStart(start, last) => {
+                    let invoices = load(start, last).await?;
+                    // The month of opening is incomplete, unless it was opened on day 1.
+                    let open_from = activity_start.map_or(start, |opened| opened.max(start));
+                    rbt12_from_invoices(basis, &invoices, open_from, &settings.values.sale_cfops)?
+                }
+            }
         }
     };
     let invoices = load(period_from, period_to).await?;
@@ -356,22 +513,27 @@ pub async fn run(
     };
     let profile = CompanyProfile {
         annex,
-        rbt12,
-        rbt12_source,
+        rbt12: rbt12.value,
+        rbt12_source: rbt12.source,
+        rbt12_empty_months: rbt12.empty_months,
         simples_customers: cnpjs(true),
         classified_customers: cnpjs(false),
     };
 
-    let period = period_length(period_from, period_to)?;
-    let aggregation = aggregate(&profile, period, &invoices, &rules, &settings.values)?;
+    let period = Period {
+        length: period_length(period_from, period_to)?,
+        whole_months: whole_months(period_from, period_to)?,
+    };
+    let aggregation = aggregate(&profile, &period, &invoices, &rules, &settings.values)?;
     let comparison = compare(&aggregation.input, &rules, &settings.values)?;
 
     let input = StoredInput {
         period_from,
         period_to,
         rules_on,
-        rbt12_source,
-        rbt12_invoices,
+        rbt12_source: rbt12.source,
+        rbt12_invoices: rbt12.invoices,
+        activity_started_on: activity_start,
         settings,
         aggregation,
     };
@@ -459,6 +621,80 @@ mod tests {
             projected_rbt12_window(date(2027, 2, 28)).expect("window"),
             (date(2026, 3, 1), date(2027, 2, 28))
         );
+    }
+
+    /// Company opened on 2027-03-10: March is the 1st month of activity.
+    #[test]
+    fn rbt12_basis_follows_the_months_of_activity() {
+        let opened = Some(date(2027, 3, 10));
+        let first = date(2027, 3, 1);
+        let of_month = |y, m| {
+            let start = date(y, m, 1);
+            let end = start + Months::new(1) - chrono::Days::new(1);
+            rbt12_basis(start, end, false, opened).expect("basis")
+        };
+        // 1st and 2nd months.
+        assert_eq!(of_month(2027, 3), Rbt12Basis::FirstBracket);
+        assert_eq!(of_month(2027, 4), Rbt12Basis::FirstBracket);
+        // From the 3rd, the months before the previous one.
+        assert_eq!(
+            of_month(2027, 5),
+            Rbt12Basis::SinceStart(first, date(2027, 3, 31))
+        );
+        // 13th month: eleven months of history.
+        assert_eq!(
+            of_month(2028, 3),
+            Rbt12Basis::SinceStart(first, date(2028, 1, 31))
+        );
+        // 14th month: the general rule.
+        assert_eq!(
+            of_month(2028, 4),
+            Rbt12Basis::TwelveMonths(first, date(2028, 2, 29))
+        );
+    }
+
+    #[test]
+    fn rbt12_basis_of_a_longer_period_in_a_new_company_uses_its_last_month() {
+        let basis = |opened| {
+            rbt12_basis(date(2027, 3, 1), date(2027, 12, 31), false, opened).expect("basis")
+        };
+        assert_eq!(
+            basis(Some(date(2027, 3, 1))),
+            Rbt12Basis::SinceStart(date(2027, 3, 1), date(2027, 10, 31))
+        );
+        // An older company, or one whose opening day nobody informed, uses the first month.
+        let general = Rbt12Basis::TwelveMonths(date(2026, 2, 1), date(2027, 1, 31));
+        assert_eq!(basis(Some(date(2020, 1, 1))), general);
+        assert_eq!(basis(None), general);
+    }
+
+    #[test]
+    fn rbt12_projection_of_a_new_company_uses_all_its_months() {
+        let basis =
+            |opened| rbt12_basis(date(2027, 1, 1), date(2027, 2, 28), true, opened).expect("basis");
+        assert_eq!(
+            basis(Some(date(2026, 11, 20))),
+            Rbt12Basis::SinceStart(date(2026, 11, 1), date(2027, 2, 28))
+        );
+        assert_eq!(
+            basis(Some(date(2026, 3, 1))),
+            Rbt12Basis::TwelveMonths(date(2026, 3, 1), date(2027, 2, 28))
+        );
+    }
+
+    #[test]
+    fn whole_months_leave_out_the_incomplete_ones() {
+        let months = |from, to| -> Vec<String> {
+            let months = whole_months(from, to).expect("months");
+            months.iter().map(ToString::to_string).collect()
+        };
+        assert_eq!(
+            months(date(2026, 11, 1), date(2027, 1, 31)),
+            ["2026-11", "2026-12", "2027-01"]
+        );
+        assert_eq!(months(date(2026, 11, 2), date(2027, 1, 30)), ["2026-12"]);
+        assert!(months(date(2027, 1, 5), date(2027, 1, 31)).is_empty());
+        assert!(months(date(2027, 1, 5), date(2027, 1, 20)).is_empty());
     }
 
     #[test]

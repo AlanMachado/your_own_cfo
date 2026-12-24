@@ -62,6 +62,10 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | CBS e IBS devidos dentro do DAS (`gTribSN`) | `simples_cbs`, `simples_ibs` |
 | Notas do período / devoluções | `PeriodInvoices` / `sale_returns`, `purchase_returns` |
 | Origem do RBT12 (digitado / calculado) | `Rbt12Source::Entered` / `Rbt12Source::Computed` |
+| RBT12 de empresa nova (proporcional / dois primeiros meses) | `Rbt12Source::Proportional` / `Rbt12Source::FirstBracket` |
+| Data de abertura da empresa | `activity_started_on` |
+| Mês do calendário | `YearMonth` |
+| Meses sem venda (no período / no RBT12) | `empty_months` / `rbt12_empty_months` |
 | Semestre | `semester_of` |
 | Configuração do contador / escolhas de um nível | `Settings` / `SettingsOverride` |
 | Padrão do escritório, exceção da empresa, origem | `ResolvedSettings`, `SettingSource`, `SettingsScope` |
@@ -108,6 +112,7 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - **O sistema recomenda, o contador decide** (RN-16). Alertas nunca impedem uma decisão. A tabela `regime_decision` também só recebe inserções, e cada decisão aponta para o cálculo em que se baseou.
 - Mudou o resultado de algum cálculo? Suba a versão do crate `engine`: ela fica gravada em cada cálculo (RN-13).
 - A agregação das notas é pura e fica no `engine` (`aggregate`); o worker só carrega os dados e grava o resultado.
+- **Dado que falta aparece na confiança.** Quando um dado ausente pode mudar a recomendação, crie um `ConfidenceReason` com o teto certo e o texto no relatório. Nunca preencha a lacuna em silêncio.
 - O crédito de uma compra segue o regime do **fornecedor** (RN-05), lido dos campos da nota, não só do CRT. O `vNF` não inclui a CBS e o IBS cobrados por fora: nunca os subtraia dele.
 
 ## Arquitetura
