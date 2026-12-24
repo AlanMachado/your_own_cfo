@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM rate_reduction WHERE rule_set_version = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b417991b1a9c910e8f95a8450b73a34f05cb91343960b89e661e6db83f6ff6b"
+}

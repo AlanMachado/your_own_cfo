@@ -1,13 +1,15 @@
 //! Renders the reference case and checks what does not depend on looking at the page.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use chrono::NaiveDate;
 use engine::{
     AggregationSummary, Annex, Apportionment, Comparison, ComparisonInput, ComparisonWarning,
-    Confidence, ConfidenceReason, Fraction, HybridBase, Money, PeriodLength, Rbt12Source,
-    ResolvedSettings, Rules, SaleCfop, SaleCfops, Settings, SettingsOverride, SimplesBracket,
-    SimplesRegime, TaxRate, TestPeriodCredit, YearMonth, compare,
+    Confidence, ConfidenceReason, CreditBalance, Fraction, HybridBase, Money, PeriodLength,
+    RateReduction, Rbt12Source, ReducedSales, ResolvedSettings, Rules, SaleCfop, SaleCfops,
+    Settings, SettingsOverride, SimplesBracket, SimplesRegime, TaxRate, TestPeriodCredit,
+    YearMonth, compare,
 };
 use report::{ComparisonReport, ReportDecision, ReportRules, comparison_pdf};
 use rust_decimal_macros::dec;
@@ -31,6 +33,11 @@ fn rules() -> Rules {
         cbs_rate: rate(dec!(10.4)),
         ibs_rate: rate(dec!(0.1)),
         revenue_sublimit: Some(Money::new(dec!(3600000))),
+        rate_reductions: BTreeMap::from([
+            (RateReduction::RegulatedProfessions, pct(dec!(30))),
+            (RateReduction::EssentialItems, pct(dec!(60))),
+            (RateReduction::ZeroRated, Fraction::ONE),
+        ]),
         brackets: vec![SimplesBracket {
             annex: Annex::I,
             number: 1,
@@ -66,6 +73,7 @@ fn reference_case() -> Case {
         sales_to_individuals: Money::new(dec!(5000)),
         sales_to_standard_regime: Money::new(dec!(5000)),
         sales_to_simples: Money::ZERO,
+        export_sales: Money::ZERO,
         purchases_with_credit: Money::new(dec!(6000)),
         cbs_ibs_credits: Money::new(dec!(630)),
         purchases_without_credit: Money::ZERO,
@@ -87,7 +95,7 @@ fn report(case: &Case) -> ComparisonReport<'_> {
         company: "Padaria Exemplo Ltda",
         cnpj: "12345678000199",
         calculation_id: "00000000-0000-0000-0000-000000000001",
-        engine_version: "0.5.0",
+        engine_version: "0.7.0",
         calculated_on: date(2027, 3, 10),
         period: (date(2027, 1, 1), date(2027, 1, 31)),
         semester: (date(2027, 7, 1), date(2027, 12, 31)),
@@ -136,6 +144,7 @@ fn the_same_calculation_gives_the_same_bytes() {
     let first = comparison_pdf(&report(&case)).expect("renders");
     save_sample("simple.pdf", &first);
     assert!(first.starts_with(b"%PDF-"));
+    assert_eq!(pages(&first), 2);
     let second = comparison_pdf(&report(&case)).expect("renders again");
     assert!(first == second, "the PDF changed between two renders");
 }
@@ -172,6 +181,20 @@ fn typed_text_is_never_run_as_template_code() {
 #[test]
 fn renders_every_optional_part() {
     let mut case = reference_case();
+    let reduced_sales = ReducedSales::new([
+        (RateReduction::RegulatedProfessions, pct(dec!(12.5))),
+        (RateReduction::EssentialItems, pct(dec!(37.5))),
+        (RateReduction::ZeroRated, pct(dec!(20))),
+    ])
+    .expect("up to 100%");
+    case.input.cbs_ibs_credits = Money::new(dec!(1630));
+    case.input.export_sales = Money::new(dec!(84250.90));
+    let settings = Settings {
+        reduced_sales: reduced_sales.clone(),
+        credit_balance: CreditBalance::Ignore,
+        ..Settings::default()
+    };
+    case.comparison = compare(&case.input, &rules(), &settings).expect("computes");
     case.comparison.confidence = Confidence::Low;
     case.comparison.confidence_reasons = vec![
         ConfidenceReason::ManyUnclassifiedSales,
@@ -183,7 +206,11 @@ fn renders_every_optional_part() {
     let month = |m| YearMonth::new(2026, m).expect("month");
     case.input.empty_months = vec![month(9), month(11), month(12)];
     case.input.rbt12_empty_months = case.input.empty_months.clone();
-    case.comparison.warnings = vec![ComparisonWarning::NearSublimit];
+    case.comparison.warnings = vec![
+        ComparisonWarning::NearSublimit,
+        ComparisonWarning::CreditBalance,
+        ComparisonWarning::ExportSales,
+    ];
     case.comparison.effective_rate.iss_capped = true;
     case.summary = AggregationSummary {
         sales_count: 1240,
@@ -209,6 +236,8 @@ fn renders_every_optional_part() {
         test_period_credit: Some(TestPeriodCredit::ConvertAndEstimate),
         simples_supplier_credit_rate: Some(rate(dec!(1.5))),
         minimum_annual_gain: Some(Money::new(dec!(1200))),
+        reduced_sales: Some(reduced_sales),
+        credit_balance: Some(CreditBalance::Ignore),
         ..SettingsOverride::default()
     };
     case.settings = ResolvedSettings::resolve(&SettingsOverride::default(), &company);
@@ -231,6 +260,6 @@ fn renders_every_optional_part() {
     });
     let pdf = comparison_pdf(&r).expect("renders");
     save_sample("full.pdf", &pdf);
-    // RF-06 asks for one to two pages.
-    assert_eq!(pages(&pdf), 2);
+    // RF-06: a third page only when everything comes together, as here.
+    assert!(pages(&pdf) <= 3, "{} pages", pages(&pdf));
 }

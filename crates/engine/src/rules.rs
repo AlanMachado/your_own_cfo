@@ -1,6 +1,8 @@
 //! Legal rules as data. The engine never hard-codes a rate: everything comes from
 //! [`Rules`], loaded from the database with an effective date and a legal source.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::CalcError;
@@ -37,6 +39,42 @@ impl Annex {
             "V" => Some(Annex::V),
             _ => None,
         }
+    }
+}
+
+/// Why the law charges less CBS and IBS on a sale (LC 214/2025, Title IV). How much less is in
+/// [`Rules::rate_reductions`]; which sales qualify is for the accountant to say.
+///
+/// Only the standard regime has them: inside the DAS the annex rate applies to every sale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateReduction {
+    /// Services of regulated intellectual professions, such as law and engineering (art. 127).
+    RegulatedProfessions,
+    /// Education, health, medicines, food and the other items of art. 128.
+    EssentialItems,
+    /// The national basic food basket and the other items of arts. 125 and 143.
+    ZeroRated,
+}
+
+impl RateReduction {
+    pub const ALL: [RateReduction; 3] = [
+        RateReduction::RegulatedProfessions,
+        RateReduction::EssentialItems,
+        RateReduction::ZeroRated,
+    ];
+
+    /// Code used in the database, in rule files and in settings.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RateReduction::RegulatedProfessions => "regulated_professions",
+            RateReduction::EssentialItems => "essential_items",
+            RateReduction::ZeroRated => "zero_rated",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<RateReduction> {
+        Self::ALL.into_iter().find(|r| r.as_str() == code)
     }
 }
 
@@ -120,6 +158,9 @@ pub struct Rules {
     /// does not calculate that situation, so it refuses an RBT12 above it.
     #[serde(default)]
     pub revenue_sublimit: Option<Money>,
+    /// Part of the CBS and IBS rates that each reduction takes away (`0.6` = 60% less).
+    #[serde(default)]
+    pub rate_reductions: BTreeMap<RateReduction, Fraction>,
     pub brackets: Vec<SimplesBracket>,
 }
 
@@ -134,6 +175,15 @@ impl Rules {
     /// `t_CBS + t_IBS`.
     pub fn total_rate(&self) -> Result<TaxRate, CalcError> {
         self.cbs_rate.checked_add(self.ibs_rate)
+    }
+
+    /// `t_CBS + t_IBS` after a reduction.
+    pub fn reduced_rate(&self, reduction: RateReduction) -> Result<TaxRate, CalcError> {
+        let taken = self
+            .rate_reductions
+            .get(&reduction)
+            .ok_or(CalcError::MissingRateReduction { reduction })?;
+        Ok(self.total_rate()? * taken.complement())
     }
 
     /// The annex bracket that the RBT12 falls into: the first whose limit is at least the RBT12.

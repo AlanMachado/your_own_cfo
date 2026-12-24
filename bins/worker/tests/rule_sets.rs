@@ -66,6 +66,7 @@ async fn a_draft_changes_and_a_validated_set_does_not() {
     let mut set = new_set();
     load_rules(pool, &json(&set), None).await.expect("loads");
     set.brackets[0].nominal_rate = dec!(0.05);
+    set.rate_reductions.remove("regulated_professions");
     load_rules(pool, &json(&set), None)
         .await
         .expect("a draft can be corrected");
@@ -81,11 +82,17 @@ async fn a_draft_changes_and_a_validated_set_does_not() {
     let again = load_rules(pool, &json(&set), None).await.expect("same");
     assert_eq!(again, validated);
 
-    set.brackets[0].nominal_rate = dec!(0.06);
-    let error = load_rules(pool, &json(&set), None)
-        .await
-        .expect_err("locked");
-    assert_eq!(code(&error), Some("RULE_SET_LOCKED"));
+    let mut changed = [set.clone(), set.clone()];
+    changed[0].brackets[0].nominal_rate = dec!(0.06);
+    changed[1]
+        .rate_reductions
+        .insert("essential_items".into(), dec!(0.5));
+    for other in changed {
+        let error = load_rules(pool, &json(&other), None)
+            .await
+            .expect_err("locked");
+        assert_eq!(code(&error), Some("RULE_SET_LOCKED"));
+    }
     let error = validate_rules(pool, &set.version, "Bia", signed_on())
         .await
         .expect_err("already validated");
@@ -145,6 +152,13 @@ async fn refuses_bad_files_and_validations() {
     load_rules(pool, &json(&set), None)
         .await
         .expect_err("inconsistent");
+
+    // A reduction the engine does not know would never apply.
+    let mut set = new_set();
+    set.rate_reductions.insert("restaurants".into(), dec!(0.4));
+    load_rules(pool, &json(&set), None)
+        .await
+        .expect_err("unknown reduction");
 
     let set = new_set();
     let error = load_rules(pool, &json(&set), Some("test-missing"))

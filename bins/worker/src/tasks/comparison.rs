@@ -1,7 +1,7 @@
 //! Recalculation job: compares the pure and hybrid regimes from a period's invoices and
 //! stores the result with its inputs and rule version (RN-13).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
 
 use anyhow::{Context, anyhow, bail};
@@ -10,8 +10,9 @@ use db::PgPool;
 use db::rules::{RuleSet, TestRates};
 use engine::{
     Aggregation, Annex, Apportionment, Buyer, CbsIbsRates, CompanyProfile, Comparison, Fraction,
-    IssCap, Money, Period, PeriodInvoices, PeriodLength, Purchase, Rbt12Source, ResolvedSettings,
-    Rules, Sale, SaleCfops, SimplesBracket, TaxRate, YearMonth, aggregate, compare,
+    IssCap, Money, Period, PeriodInvoices, PeriodLength, Purchase, RateReduction, Rbt12Source,
+    ResolvedSettings, Rules, Sale, SaleCfops, SimplesBracket, TaxRate, YearMonth, aggregate,
+    compare,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -234,12 +235,22 @@ pub fn to_engine_rules(set: &RuleSet) -> anyhow::Result<Rules> {
             },
         });
     }
+    let rate_reductions = set
+        .rate_reductions
+        .iter()
+        .map(|(kind, reduction)| {
+            let kind = RateReduction::from_code(kind)
+                .ok_or_else(|| anyhow!("unknown rate reduction {kind:?} in {}", set.version))?;
+            Ok((kind, Fraction::new(*reduction)?))
+        })
+        .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
     Ok(Rules {
         version: set.version.clone(),
         effective_from: set.effective_from.to_string(),
         cbs_rate: TaxRate::new(set.cbs_rate)?,
         ibs_rate: TaxRate::new(set.ibs_rate)?,
         revenue_sublimit: set.revenue_sublimit.map(Money::new),
+        rate_reductions,
         brackets,
     })
 }

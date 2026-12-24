@@ -45,6 +45,14 @@ pub struct Sale {
 }
 
 impl Sale {
+    /// Sold to another country, or returned from it: CFOP starting with 7 (going out) or 3
+    /// (coming in).
+    fn is_export(&self) -> bool {
+        self.by_cfop
+            .iter()
+            .any(|(cfop, _)| cfop.starts_with(['3', '7']))
+    }
+
     /// Revenue that counts as a sale under the CFOP setting. `None` when nothing does.
     fn counted(&self, cfops: &SaleCfops) -> Option<Money> {
         let allowed = || self.by_cfop.iter().filter(|(cfop, _)| cfops.allows(cfop));
@@ -222,16 +230,18 @@ pub struct PeriodInvoices {
 }
 
 impl PeriodInvoices {
-    /// Net revenue: counted sales less returns, never below zero, and how many invoices it
-    /// covers. Used for a computed RBT12, so it follows the same rules as the comparison.
+    /// Net domestic revenue: counted sales less returns, never below zero, and how many invoices
+    /// it covers. Used for a computed RBT12, so it follows the same rules as the comparison.
+    /// Exports have an RBT12 of their own (LC 123, art. 3, § 15).
     pub fn net_revenue(&self, cfops: &SaleCfops) -> (Money, u32) {
         let mut count = 0;
         let mut total = Money::ZERO;
-        for amount in self.sales.iter().filter_map(|s| s.counted(cfops)) {
+        let domestic = self.sales.iter().filter(|s| !s.is_export());
+        for amount in domestic.filter_map(|s| s.counted(cfops)) {
             total = total + amount;
             count += 1;
         }
-        for sale_return in &self.sale_returns {
+        for sale_return in self.sale_returns.iter().filter(|s| !s.is_export()) {
             total = total - sale_return.amount;
             count += 1;
         }
@@ -285,6 +295,9 @@ pub struct AggregationSummary {
     pub sales_to_individuals_count: u32,
     pub sales_to_standard_regime_count: u32,
     pub sales_to_simples_count: u32,
+    /// Exports, left out of the comparison and of `sales_count`.
+    #[serde(default)]
+    pub export_sales_count: u32,
     /// CNPJ sales counted as standard regime only because nobody classified the customer.
     pub assumed_standard_count: u32,
     /// Revenue left out by the CFOP setting (RN-14), by CFOP.
@@ -353,7 +366,7 @@ fn deduct(value: Money, deduction: Money) -> (Money, Money) {
 ///
 /// - Sales (RN-04): an individual buyer is a final consumer; a CNPJ in `simples_customers`
 ///   pays IBS and CBS in the DAS, so it takes no credit; any other CNPJ is standard regime.
-///   Returns reduce the sales of the period in which they happen.
+///   Returns reduce the sales of the period in which they happen. Exports are kept apart.
 /// - Purchases (RN-05): standard-regime and hybrid suppliers give the CBS and IBS shown;
 ///   other Simples suppliers give only what they owe in the DAS; the rest gives nothing.
 /// - Confidence (RN-10): a sale counts as classified when its regime comes from the invoice
@@ -381,6 +394,7 @@ pub fn aggregate(
     let mut to_individuals = Money::ZERO;
     let mut to_standard = Money::ZERO;
     let mut to_simples = Money::ZERO;
+    let mut exports = Money::ZERO;
     let mut classified: u32 = 0;
 
     for sale in &invoices.sales {
@@ -397,6 +411,11 @@ pub fn aggregate(
             continue;
         };
         amount.ensure_non_negative("sale.amount")?;
+        if sale.is_export() {
+            exports = exports + amount;
+            summary.export_sales_count += 1;
+            continue;
+        }
         summary.sales_count += 1;
         if sale.by_cfop.is_empty() && settings.sale_cfops != SaleCfops::All {
             summary.sales_without_cfop_count += 1;
@@ -431,6 +450,7 @@ pub fn aggregate(
             .ensure_non_negative("sale_return.amount")?;
         summary.sale_returns_count += 1;
         let sales = match &sale_return.buyer {
+            _ if sale_return.is_export() => &mut exports,
             Buyer::Individual => &mut to_individuals,
             Buyer::Company { cnpj } if company.simples_customers.contains(cnpj) => &mut to_simples,
             Buyer::Company { .. } => &mut to_standard,
@@ -500,6 +520,7 @@ pub fn aggregate(
             sales_to_individuals: to_individuals,
             sales_to_standard_regime: to_standard,
             sales_to_simples: to_simples,
+            export_sales: exports,
             purchases_with_credit: with_credit,
             cbs_ibs_credits: credits,
             purchases_without_credit: without_credit,
@@ -565,6 +586,7 @@ mod tests {
             cbs_rate: in_force.cbs,
             ibs_rate: in_force.ibs,
             revenue_sublimit: None,
+            rate_reductions: BTreeMap::new(),
             brackets: Vec::new(),
         }
     }
@@ -768,6 +790,43 @@ mod tests {
         assert_eq!(agg.input.purchases_with_credit, brl(dec!(900)));
         assert_eq!(agg.input.cbs_ibs_credits, brl(dec!(94.50)));
         assert_eq!(agg.summary.needs_review_count, 2);
+    }
+
+    #[test]
+    fn exports_are_kept_apart() {
+        let invoices = PeriodInvoices {
+            sales: vec![
+                sale_by_cfop(&[("5102", dec!(500))]),
+                sale_by_cfop(&[("7102", dec!(900))]),
+                sale_by_cfop(&[("7102", dec!(200)), ("7949", dec!(40))]),
+            ],
+            sale_returns: vec![
+                sale_by_cfop(&[("1202", dec!(50))]),
+                sale_by_cfop(&[("3202", dec!(100))]),
+            ],
+            ..PeriodInvoices::default()
+        };
+        let agg = run(&invoices);
+        assert_eq!(agg.input.sales_to_individuals, brl(dec!(450)));
+        assert_eq!(agg.input.export_sales, brl(dec!(1040)));
+        assert_eq!(agg.summary.sales_count, 1);
+        assert_eq!(agg.summary.export_sales_count, 2);
+        assert_eq!(agg.input.classified_fraction, Fraction::ONE);
+        // The domestic RBT12 does not have them, but the month was not empty.
+        assert_eq!(invoices.net_revenue(&SaleCfops::All), (brl(dec!(450)), 2));
+        let only_exports = PeriodInvoices {
+            sales: vec![sale_by_cfop(&[("7102", dec!(900))])],
+            ..PeriodInvoices::default()
+        };
+        assert!(run(&only_exports).input.empty_months.is_empty());
+
+        // The CFOP setting applies to them like to any other sale.
+        let agg = run_with(&invoices, &only(&["5102", "7102"]));
+        assert_eq!(agg.input.export_sales, brl(dec!(1000)));
+        assert_eq!(
+            agg.summary.excluded_revenue_by_cfop,
+            BTreeMap::from([("7949".to_owned(), brl(dec!(40)))])
+        );
     }
 
     #[test]

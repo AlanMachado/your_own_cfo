@@ -1,5 +1,7 @@
 //! A company with the invoices of the reference case, under rules valid only in 2089 and 2090.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use db::PgPool;
 use db::documents::NewDocument;
@@ -53,6 +55,11 @@ pub fn test_rules() -> RuleSet {
         validated_by: None,
         validated_on: None,
         revenue_sublimit: Some(dec!(360000)),
+        rate_reductions: BTreeMap::from([
+            ("regulated_professions".to_owned(), dec!(0.3)),
+            ("essential_items".to_owned(), dec!(0.6)),
+            ("zero_rated".to_owned(), dec!(1)),
+        ]),
         test_rates: false,
         brackets: vec![
             bracket(1, dec!(180000), dec!(0.04), dec!(0)),
@@ -71,6 +78,7 @@ pub fn test_rates_2089() -> RuleSet {
         ibs_rate: dec!(0.001),
         test_rates: true,
         revenue_sublimit: None,
+        rate_reductions: BTreeMap::new(),
         brackets: Vec::new(),
         ..test_rules()
     }

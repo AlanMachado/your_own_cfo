@@ -22,8 +22,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use db::PgPool;
 use db::settings::SettingsScope;
 use engine::{
-    Fraction, HybridBase, Money, SaleCfop, SaleCfops, SettingsOverride, SimplesRegime, TaxRate,
-    TestPeriodCredit,
+    CreditBalance, Fraction, HybridBase, Money, RateReduction, ReducedSales, SaleCfop, SaleCfops,
+    SettingsOverride, SimplesRegime, TaxRate, TestPeriodCredit,
 };
 use job_queue::{JobKind, JobQueue, NewJob, PgJobQueue};
 use storage::{BlobStore, S3Config};
@@ -121,7 +121,8 @@ enum Command {
         /// semester from past invoices (YYYY-MM-DD).
         #[arg(long)]
         rules_on: Option<NaiveDate>,
-        /// RBT12 typed by the accountant; without it, computed from the invoices.
+        /// Domestic RBT12 typed by the accountant, without exports; without it, computed from
+        /// the invoices.
         #[arg(long)]
         rbt12: Option<Decimal>,
         /// Day the company was opened, as in its CNPJ registration (YYYY-MM-DD). Without it, a
@@ -204,6 +205,14 @@ struct DevSettingsArgs {
     /// RBT12, in reais, from which to warn that the revenue sublimit is near.
     #[arg(long)]
     sublimit_alert_from: Option<Decimal>,
+    /// Share of the domestic sales, in percent, under each CBS and IBS rate reduction, separated
+    /// by comma or space, or `none`. Example: `essential-items=40 zero-rated=10`. The kinds are
+    /// regulated-professions, essential-items and zero-rated; the rest pays the full rate.
+    #[arg(long, num_args = 1.., value_delimiter = ',')]
+    reduced_sales: Option<Vec<String>>,
+    /// Hybrid credits above the CBS and IBS owed: money the company gets, or nothing.
+    #[arg(long)]
+    credit_balance: Option<CreditBalanceArg>,
     /// Drop the choice made at this level and inherit it again.
     #[arg(long, num_args = 1.., value_delimiter = ',')]
     inherit: Vec<SettingArg>,
@@ -229,6 +238,12 @@ enum TestPeriodCreditArg {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum CreditBalanceArg {
+    CountAsGain,
+    Ignore,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum SettingArg {
     HybridBase,
     SaleCfops,
@@ -237,6 +252,8 @@ enum SettingArg {
     MinimumAnnualGain,
     MinimumSalesCoveragePercent,
     SublimitAlertFrom,
+    ReducedSales,
+    CreditBalance,
 }
 
 #[tokio::main]
@@ -509,6 +526,19 @@ async fn dev_decide(pool: PgPool, args: DevDecideArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `essential-items=40` → the reduction and the share of the sales under it.
+fn reduced_share(text: &str) -> anyhow::Result<(RateReduction, Fraction)> {
+    let parsed = text.trim().split_once('=').and_then(|(kind, percent)| {
+        let kind = RateReduction::from_code(&kind.replace('-', "_"))?;
+        let percent: Decimal = percent.parse().ok()?;
+        Some((kind, percent))
+    });
+    let (kind, percent) = parsed.with_context(|| {
+        format!("--reduced-sales: {text:?} is not a pair like essential-items=40")
+    })?;
+    Ok((kind, Fraction::from_percent(percent)?))
+}
+
 impl DevSettingsArgs {
     /// The choices on the command line, checked before anything is written.
     fn choices(&self) -> anyhow::Result<SettingsOverride> {
@@ -520,6 +550,17 @@ impl DevSettingsArgs {
                     .map(|cfop| SaleCfop::try_from(cfop.trim().to_owned()))
                     .collect::<Result<_, _>>()?,
             )),
+        };
+        let reduced_sales = match self.reduced_sales.as_deref() {
+            None => None,
+            Some([only]) if only == "none" => Some(ReducedSales::default()),
+            Some(list) => {
+                let shares: Vec<_> = list
+                    .iter()
+                    .map(|text| reduced_share(text))
+                    .collect::<anyhow::Result<_>>()?;
+                Some(ReducedSales::new(shares)?)
+            }
         };
         Ok(SettingsOverride {
             hybrid_base: self.hybrid_base.map(|arg| match arg {
@@ -542,6 +583,11 @@ impl DevSettingsArgs {
                 .map(Fraction::from_percent)
                 .transpose()?,
             sublimit_alert_from: self.sublimit_alert_from.map(Money::new),
+            reduced_sales,
+            credit_balance: self.credit_balance.map(|arg| match arg {
+                CreditBalanceArg::CountAsGain => CreditBalance::CountAsGain,
+                CreditBalanceArg::Ignore => CreditBalance::Ignore,
+            }),
         })
     }
 }
@@ -578,6 +624,8 @@ async fn dev_settings(pool: PgPool, args: DevSettingsArgs) -> anyhow::Result<()>
                         current.minimum_sales_coverage = None;
                     }
                     SettingArg::SublimitAlertFrom => current.sublimit_alert_from = None,
+                    SettingArg::ReducedSales => current.reduced_sales = None,
+                    SettingArg::CreditBalance => current.credit_balance = None,
                 }
             }
             current.merge(choices);

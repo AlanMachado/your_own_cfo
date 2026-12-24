@@ -66,6 +66,11 @@ Planejador de caixa e impostos para o Simples Nacional, em Rust. Leia o README p
 | Data de abertura da empresa | `activity_started_on` |
 | Mês do calendário | `YearMonth` |
 | Meses sem venda (no período / no RBT12) | `empty_months` / `rbt12_empty_months` |
+| Redução de alíquota (30%, 60%, zero) | `RateReduction` (`RegulatedProfessions`, `EssentialItems`, `ZeroRated`), `rate_reductions` |
+| Vendas com alíquota reduzida / alíquotas das vendas | `ReducedSales`, `reduced_sales` / `sales_rates` |
+| Saldo credor (valor / o que fazer com ele) | `credit_balance` / `CreditBalance` |
+| Exportação | `export_sales`, `ComparisonWarning::ExportSales` |
+| Sensibilidade | `sensitivity`, `SensitivityPoint` |
 | Semestre | `semester_of` |
 | Configuração do contador / escolhas de um nível | `Settings` / `SettingsOverride` |
 | Padrão do escritório, exceção da empresa, origem | `ResolvedSettings`, `SettingSource`, `SettingsScope` |
@@ -113,6 +118,7 @@ Termo novo do domínio: escolha o nome em inglês, use-o de forma consistente e 
 - Mudou o resultado de algum cálculo? Suba a versão do crate `engine`: ela fica gravada em cada cálculo (RN-13).
 - A agregação das notas é pura e fica no `engine` (`aggregate`); o worker só carrega os dados e grava o resultado.
 - **Dado que falta aparece na confiança.** Quando um dado ausente pode mudar a recomendação, crie um `ConfidenceReason` com o teto certo e o texto no relatório. Nunca preencha a lacuna em silêncio.
+- **Redução de alíquota:** o percentual é lei e fica em `rule_set`; que parte das vendas se enquadra é configuração. A redução não vale para o Simples puro.
 - O crédito de uma compra segue o regime do **fornecedor** (RN-05), lido dos campos da nota, não só do CRT. O `vNF` não inclui a CBS e o IBS cobrados por fora: nunca os subtraia dele.
 
 ## Arquitetura

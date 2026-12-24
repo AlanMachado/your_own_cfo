@@ -3,9 +3,9 @@
 
 use chrono::{Datelike, NaiveDate};
 use engine::{
-    ComparisonWarning, Confidence, ConfidenceReason, Fraction, HybridBase, Money, PeriodLength,
-    Rbt12Source, RecommendationReason, RegimeResult, SaleCfops, Scenario, SettingSource,
-    SimplesRegime, TestPeriodCredit, YearMonth,
+    ComparisonWarning, Confidence, ConfidenceReason, CreditBalance, Fraction, HybridBase, Money,
+    PeriodLength, Rbt12Source, RecommendationReason, RegimeResult, SaleCfops, Scenario,
+    SettingSource, SimplesRegime, TestPeriodCredit, YearMonth,
 };
 use serde::Serialize;
 
@@ -33,6 +33,8 @@ pub struct View {
     difference: String,
     annual_difference: String,
     scale: ScaleView,
+    /// Share of sales to companies, yearly difference and recommendation; today's row included.
+    sensitivity: Vec<SensitivityRow>,
     scenario_rows: Vec<[String; 4]>,
     scenario_note: String,
     assumptions: Vec<[String; 2]>,
@@ -59,6 +61,14 @@ struct ScaleView {
     share: String,
     break_even_label: Option<String>,
     break_even: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SensitivityRow {
+    share: String,
+    annual_difference: String,
+    regime: &'static str,
+    today: bool,
 }
 
 fn regime_name(regime: SimplesRegime) -> &'static str {
@@ -156,13 +166,9 @@ impl View {
             difference: c.hybrid_gain().to_string(),
             annual_difference: c.annual_gain.to_string(),
             scale: scale(c.b2b_share, c.break_even),
+            sensitivity: sensitivity(r),
             scenario_rows: scenario_rows(r),
-            scenario_note: format!(
-                "CBS e IBS por fora já descontam os créditos das compras. Cada coluna do híbrido \
-                 supõe que todas as vendas foram para aquele tipo de cliente; o resultado do \
-                 período usa a divisão real, com {} para empresas do regime regular.",
-                c.b2b_share
-            ),
+            scenario_note: scenario_note(r),
             assumptions: assumptions(r),
             criteria: criteria(r),
             rules: rules(r),
@@ -221,9 +227,100 @@ fn alerts(r: &ComparisonReport<'_>) -> Vec<String> {
                     r.input.rbt12
                 )
             }
+            ComparisonWarning::CreditBalance => credit_balance_alert(r),
+            ComparisonWarning::ExportSales => format!(
+                "As exportações, de {}, ficaram fora da comparação, porque não pagam CBS e IBS em \
+                 nenhum dos dois regimes. As compras ligadas a elas continuam na conta.",
+                r.input.export_sales
+            ),
         });
     }
     alerts
+}
+
+fn credit_balance_alert(r: &ComparisonReport<'_>) -> String {
+    let outcome = match r.settings.values.credit_balance {
+        CreditBalance::CountAsGain => {
+            "Esse saldo conta como ganho, mas não é dinheiro na hora: a empresa o compensa em \
+             outros meses ou pede o ressarcimento, que pode levar até 180 dias."
+        }
+        CreditBalance::Ignore => "Por escolha do contador, esse saldo ficou fora do resultado.",
+    };
+    format!(
+        "No híbrido, os créditos das compras passam da CBS e do IBS devidos em {} no período. \
+         {outcome}",
+        r.comparison.credit_balance
+    )
+}
+
+fn sensitivity(r: &ComparisonReport<'_>) -> Vec<SensitivityRow> {
+    let c = r.comparison;
+    let row = |share: Fraction, annual_gain: Money, regime, today| SensitivityRow {
+        share: share.to_string(),
+        annual_difference: annual_gain.to_string(),
+        regime: regime_name(regime),
+        today,
+    };
+    let (below, above): (Vec<_>, Vec<_>) = c
+        .sensitivity
+        .iter()
+        .partition(|p| p.b2b_share < c.b2b_share);
+    let other =
+        |p: &engine::SensitivityPoint| row(p.b2b_share, p.annual_gain, p.recommendation, false);
+    let mut rows: Vec<_> = below.into_iter().map(other).collect();
+    rows.push(row(c.b2b_share, c.annual_gain, c.recommendation, true));
+    rows.extend(above.into_iter().map(other));
+    rows
+}
+
+fn scenario_note(r: &ComparisonReport<'_>) -> String {
+    let hybrid_payable = |x: &RegimeResult| x.cbs_ibs_payable;
+    let any_balance = r
+        .comparison
+        .results
+        .iter()
+        .any(|x| hybrid_payable(x).is_negative());
+    let balance = match (any_balance, r.settings.values.credit_balance) {
+        (false, _) => "",
+        (true, CreditBalance::CountAsGain) => " Um valor negativo é saldo credor.",
+        (true, CreditBalance::Ignore) => {
+            " Um valor negativo é saldo credor e não entrou no que fica na empresa."
+        }
+    };
+    format!(
+        "CBS e IBS por fora já descontam os créditos das compras.{balance} Cada coluna do híbrido \
+         supõe que todas as vendas foram para aquele tipo de cliente; o resultado do período usa a \
+         divisão real, com {} para empresas do regime regular.",
+        r.comparison.b2b_share
+    )
+}
+
+/// The rates the hybrid regime applies to the sales.
+fn sales_rates(r: &ComparisonReport<'_>) -> String {
+    let parts = &r.comparison.sales_rates;
+    if let [only] = parts.as_slice() {
+        // Forgetting to mark reduced sales is the likely mistake, so the report says it.
+        let unmarked = if only.reduction.is_none() {
+            ". Nenhuma foi marcada com alíquota reduzida"
+        } else {
+            ""
+        };
+        return format!("No híbrido, {} em todas{unmarked}.", only.rate);
+    }
+    let parts = parts.iter().enumerate().map(|(i, p)| {
+        let of_sales = if i == 0 { " das vendas" } else { "" };
+        format!("{} em {}{of_sales}", p.rate, p.share)
+    });
+    format!("No híbrido, {}.", and_list(parts.collect()))
+}
+
+/// `a, b e c`.
+fn and_list(mut parts: Vec<String>) -> String {
+    match parts.pop() {
+        Some(last) if !parts.is_empty() => format!("{} e {last}", parts.join(", ")),
+        Some(only) => only,
+        None => String::new(),
+    }
 }
 
 /// `["2026-03", "2026-04", "2026-07"]` → `03/2026 a 04/2026 e 07/2026`.
@@ -236,7 +333,7 @@ fn month_list(months: &[YearMonth]) -> String {
             _ => runs.push((*month, *month)),
         }
     }
-    let mut parts: Vec<String> = runs
+    let parts = runs
         .into_iter()
         .map(|(first, last)| {
             if first == last {
@@ -246,11 +343,7 @@ fn month_list(months: &[YearMonth]) -> String {
             }
         })
         .collect();
-    match parts.pop() {
-        Some(last) if !parts.is_empty() => format!("{} e {last}", parts.join(", ")),
-        Some(only) => only,
-        None => String::new(),
-    }
+    and_list(parts)
 }
 
 fn caution(reason: &ConfidenceReason, r: &ComparisonReport<'_>) -> String {
@@ -416,6 +509,7 @@ fn assumptions(r: &ComparisonReport<'_>) -> Vec<[String; 2]> {
                 }
             ),
         ],
+        ["CBS e IBS das vendas".to_owned(), sales_rates(r)],
         [
             "Preços".to_owned(),
             "Nos dois regimes, o consumidor final paga o mesmo total, e a empresa cliente tem o \
@@ -534,6 +628,23 @@ fn criteria(r: &ComparisonReport<'_>) -> Vec<[String; 3]> {
             "Aviso de sublimite a partir de",
             v.sublimit_alert_from.to_string(),
             s.sublimit_alert_from,
+        ),
+        row(
+            "Vendas com alíquota reduzida",
+            match v.reduced_sales.full_rate_share() {
+                Ok(full_rate) if full_rate < Fraction::ONE => full_rate.complement().to_string(),
+                _ => "Nenhuma".to_owned(),
+            },
+            s.reduced_sales,
+        ),
+        row(
+            "Saldo credor da CBS e do IBS",
+            match v.credit_balance {
+                CreditBalance::CountAsGain => "Conta como ganho",
+                CreditBalance::Ignore => "Fica fora do resultado",
+            }
+            .to_owned(),
+            s.credit_balance,
         ),
     ]);
     rows

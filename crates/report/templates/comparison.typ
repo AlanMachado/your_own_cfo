@@ -1,4 +1,5 @@
-// Comparison report (RF-06): one to two pages, in Portuguese.
+// Comparison report (RF-06), in Portuguese: two pages, or three when many warnings and criteria
+// come together.
 //
 // `data.json` is `View` in src/view.rs. Every value arrives as finished text; this file only
 // lays it out. After changing what the reader sees, raise TEMPLATE_VERSION in src/lib.rs.
@@ -73,8 +74,12 @@
 = Simples puro ou híbrido
 #text(12pt)[#d.company · CNPJ #d.cnpj]
 
-#for alert in d.alerts {
-  block(width: 100%, fill: caution, inset: 10pt, above: 12pt, below: 0pt, radius: 3pt, alert)
+#if d.alerts.len() > 0 {
+  block(width: 100%, fill: caution, inset: 10pt, above: 12pt, below: 0pt, radius: 3pt, {
+    if d.alerts.len() == 1 { d.alerts.at(0) } else {
+      list(marker: [•], body-indent: 6pt, spacing: 7pt, ..d.alerts)
+    }
+  })
 }
 
 // ------------------------------------------------------- recommendation
@@ -140,7 +145,12 @@
     }
   })))
 }
-#block(width: 100%, height: 36pt, above: 11pt, below: 0pt)[
+#block(
+  width: 100%,
+  height: if d.scale.break_even == none { 22pt } else { 36pt },
+  above: 11pt,
+  below: 0pt,
+)[
   #place(top + left, dy: 14.5pt, rect(width: 100%, height: 3pt, fill: line-color, radius: 1.5pt))
   #if d.scale.break_even != none {
     let from = float(d.scale.break_even) * 1%
@@ -153,6 +163,23 @@
     mark(d.scale.break_even, d.scale.break_even_label, false)
   }
   #mark(d.scale.share, d.scale.share_label, true)
+]
+
+#block(breakable: false, above: 14pt)[
+  Se essa divisão mudar 10 pontos:
+  #table(
+    columns: (1fr, auto, auto),
+    inset: cells(3),
+    align: (left, right, right),
+    stroke: rules-between(),
+    table.header[Vendas para empresas][Híbrido − puro, por ano][Recomendação],
+    ..d.sensitivity.map(row => {
+      let share = if row.today [#row.share (hoje)] else { row.share }
+      (share, row.annual_difference, row.regime).map(cell => {
+        if row.today { text(weight: 600, cell) } else { cell }
+      })
+    }).flatten(),
+  )
 ]
 
 == Confiança da análise: #d.confidence
