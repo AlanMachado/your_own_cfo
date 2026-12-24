@@ -69,9 +69,11 @@ pub fn rules_2027() -> Rules {
 pub fn reference_input(to_individuals: Decimal, to_standard_regime: Decimal) -> ComparisonInput {
     ComparisonInput {
         period: PeriodLength::Months(NonZeroU32::MIN),
+        empty_months: Vec::new(),
         annex: Annex::I,
         rbt12: brl(dec!(120000)),
         rbt12_source: Rbt12Source::Entered,
+        rbt12_empty_months: Vec::new(),
         sales_to_individuals: brl(to_individuals),
         sales_to_standard_regime: brl(to_standard_regime),
         sales_to_simples: brl(dec!(0)),

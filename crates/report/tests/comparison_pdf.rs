@@ -7,7 +7,7 @@ use engine::{
     AggregationSummary, Annex, Apportionment, Comparison, ComparisonInput, ComparisonWarning,
     Confidence, ConfidenceReason, Fraction, HybridBase, Money, PeriodLength, Rbt12Source,
     ResolvedSettings, Rules, SaleCfop, SaleCfops, Settings, SettingsOverride, SimplesBracket,
-    SimplesRegime, TaxRate, TestPeriodCredit, compare,
+    SimplesRegime, TaxRate, TestPeriodCredit, YearMonth, compare,
 };
 use report::{ComparisonReport, ReportDecision, ReportRules, comparison_pdf};
 use rust_decimal_macros::dec;
@@ -58,9 +58,11 @@ struct Case {
 fn reference_case() -> Case {
     let input = ComparisonInput {
         period: PeriodLength::Months(NonZeroU32::MIN),
+        empty_months: Vec::new(),
         annex: Annex::I,
         rbt12: Money::new(dec!(120000)),
         rbt12_source: Rbt12Source::Entered,
+        rbt12_empty_months: Vec::new(),
         sales_to_individuals: Money::new(dec!(5000)),
         sales_to_standard_regime: Money::new(dec!(5000)),
         sales_to_simples: Money::ZERO,
@@ -90,6 +92,7 @@ fn report(case: &Case) -> ComparisonReport<'_> {
         period: (date(2027, 1, 1), date(2027, 1, 31)),
         semester: (date(2027, 7, 1), date(2027, 12, 31)),
         rbt12_invoices: None,
+        activity_started_on: None,
         input: &case.input,
         summary: &case.summary,
         settings: &case.settings,
@@ -174,8 +177,12 @@ fn renders_every_optional_part() {
         ConfidenceReason::ManyUnclassifiedSales,
         ConfidenceReason::NearBreakEven,
         ConfidenceReason::ShortPeriod,
-        ConfidenceReason::MissingSales,
+        ConfidenceReason::EmptyMonths,
+        ConfidenceReason::IncompleteRbt12,
     ];
+    let month = |m| YearMonth::new(2026, m).expect("month");
+    case.input.empty_months = vec![month(9), month(11), month(12)];
+    case.input.rbt12_empty_months = case.input.empty_months.clone();
     case.comparison.warnings = vec![ComparisonWarning::NearSublimit];
     case.comparison.effective_rate.iss_capped = true;
     case.summary = AggregationSummary {
@@ -206,9 +213,15 @@ fn renders_every_optional_part() {
     };
     case.settings = ResolvedSettings::resolve(&SettingsOverride::default(), &company);
     case.input.rbt12 = Money::new(dec!(3120000));
+    case.input.rbt12_source = Rbt12Source::Proportional {
+        revenue: Money::new(dec!(1300000)),
+        period: PeriodLength::Months(NonZeroU32::new(5).expect("not zero")),
+    };
     let mut r = report(&case);
     r.company = "Comércio e Distribuição de Alimentos Irmãos Exemplo Ltda";
     r.rules.validation = None;
+    r.rbt12_invoices = Some(1240);
+    r.activity_started_on = Some(date(2026, 8, 17));
     r.decision = Some(ReportDecision {
         regime: SimplesRegime::Pure,
         decided_by: "Ana Contadora, CRC 00000",

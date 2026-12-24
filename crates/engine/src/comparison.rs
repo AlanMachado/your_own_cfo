@@ -14,6 +14,7 @@ use std::num::NonZeroU32;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::calendar::YearMonth;
 use crate::error::CalcError;
 use crate::rules::{Annex, Rules};
 use crate::settings::{HybridBase, Settings};
@@ -58,18 +59,27 @@ pub enum ConfidenceReason {
     ShortPeriod,
     /// The sales are too small for the RBT12 the accountant typed.
     MissingSales,
+    /// Whole months of the period have no sale: invoices may be missing.
+    EmptyMonths,
+    /// The RBT12 came from invoices that skip whole months, so the rate may be too low.
+    IncompleteRbt12,
+    /// A shop or a factory without a single purchase. Without the credits of its purchases,
+    /// the hybrid regime looks worse than it is.
+    MissingPurchases,
 }
 
 impl ConfidenceReason {
     /// The highest confidence possible when this reason applies.
     fn ceiling(self) -> Confidence {
         match self {
-            ConfidenceReason::SomeUnclassifiedSales | ConfidenceReason::ShortPeriod => {
-                Confidence::Medium
-            }
+            ConfidenceReason::SomeUnclassifiedSales
+            | ConfidenceReason::ShortPeriod
+            | ConfidenceReason::EmptyMonths => Confidence::Medium,
             ConfidenceReason::ManyUnclassifiedSales
             | ConfidenceReason::NearBreakEven
-            | ConfidenceReason::MissingSales => Confidence::Low,
+            | ConfidenceReason::MissingSales
+            | ConfidenceReason::IncompleteRbt12
+            | ConfidenceReason::MissingPurchases => Confidence::Low,
         }
     }
 }
@@ -91,6 +101,14 @@ pub enum Rbt12Source {
     Entered,
     /// Revenue of the RBT12 window, from the imported invoices.
     Computed,
+    /// Start of activity: the average month so far, times 12, from the imported invoices.
+    Proportional {
+        revenue: Money,
+        /// Time since the company started that the revenue covers.
+        period: PeriodLength,
+    },
+    /// First two months of activity: there is no average yet, so the 1st bracket applies.
+    FirstBracket,
 }
 
 /// Length of the period the invoices cover, to bring a gain to a full year.
@@ -110,7 +128,8 @@ impl PeriodLength {
         }
     }
 
-    fn annualize(self, amount: Money) -> Money {
+    /// The amount at the same pace over a full year.
+    pub fn annualize(self, amount: Money) -> Money {
         match self {
             PeriodLength::Months(months) => amount.prorated(12, months),
             PeriodLength::Days(days) => amount.prorated(365, days),
@@ -128,9 +147,15 @@ impl PeriodLength {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComparisonInput {
     pub period: PeriodLength,
+    /// Whole months of the period without any sale (RN-10).
+    #[serde(default)]
+    pub empty_months: Vec<YearMonth>,
     pub annex: Annex,
     pub rbt12: Money,
     pub rbt12_source: Rbt12Source,
+    /// The same, among the months behind an RBT12 that came from the invoices.
+    #[serde(default)]
+    pub rbt12_empty_months: Vec<YearMonth>,
     /// Sales to individuals (CPF, or NFC-e without a recipient).
     pub sales_to_individuals: Money,
     /// Sales to standard-regime companies, which take the credit.
@@ -457,6 +482,14 @@ fn record_effective_rate(
     t: &mut Trace,
 ) -> Result<(), CalcError> {
     let bracket = rules.bracket(input.annex, input.rbt12)?;
+    if let Rbt12Source::Proportional { revenue, period } = input.rbt12_source {
+        t.record(
+            "RN-02",
+            "RBT12 de empresa em início de atividade: média do período levada a 12 meses",
+            period.formula(revenue),
+            input.rbt12.rounded(),
+        );
+    }
     t.record(
         "RN-02",
         &format!(
@@ -520,6 +553,18 @@ fn confidence_reasons(
     if !input.period.is_full_year() {
         reasons.push(ConfidenceReason::ShortPeriod);
     }
+    if !input.empty_months.is_empty() {
+        reasons.push(ConfidenceReason::EmptyMonths);
+    }
+    if !input.rbt12_empty_months.is_empty() {
+        reasons.push(ConfidenceReason::IncompleteRbt12);
+    }
+    let purchases =
+        input.purchases_with_credit + input.cbs_ibs_credits + input.purchases_without_credit;
+    // A service company may well buy nothing; a shop or a factory always buys.
+    if purchases.is_zero() && matches!(input.annex, Annex::I | Annex::II) {
+        reasons.push(ConfidenceReason::MissingPurchases);
+    }
     reasons
 }
 
@@ -531,7 +576,7 @@ fn sales_are_missing(
     minimum_coverage: Fraction,
     t: &mut Trace,
 ) -> bool {
-    if input.rbt12_source == Rbt12Source::Computed || input.rbt12.is_zero() {
+    if input.rbt12_source != Rbt12Source::Entered || input.rbt12.is_zero() {
         return false;
     }
     let yearly_sales = t.record(

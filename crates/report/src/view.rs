@@ -3,9 +3,9 @@
 
 use chrono::{Datelike, NaiveDate};
 use engine::{
-    ComparisonWarning, Confidence, ConfidenceReason, Fraction, HybridBase, Money, Rbt12Source,
-    RecommendationReason, RegimeResult, SaleCfops, Scenario, SettingSource, SimplesRegime,
-    TestPeriodCredit,
+    ComparisonWarning, Confidence, ConfidenceReason, Fraction, HybridBase, Money, PeriodLength,
+    Rbt12Source, RecommendationReason, RegimeResult, SaleCfops, Scenario, SettingSource,
+    SimplesRegime, TestPeriodCredit, YearMonth,
 };
 use serde::Serialize;
 
@@ -27,7 +27,7 @@ pub struct View {
     decision: Option<DecisionView>,
     confidence: &'static str,
     /// What keeps the confidence from being high.
-    cautions: Vec<&'static str>,
+    cautions: Vec<String>,
     pure_result: String,
     hybrid_result: String,
     difference: String,
@@ -146,7 +146,11 @@ impl View {
                 Confidence::Medium => "média",
                 Confidence::Low => "baixa",
             },
-            cautions: c.confidence_reasons.iter().map(caution).collect(),
+            cautions: c
+                .confidence_reasons
+                .iter()
+                .map(|reason| caution(reason, r))
+                .collect(),
             pure_result: c.pure_result.to_string(),
             hybrid_result: c.hybrid_result.to_string(),
             difference: c.hybrid_gain().to_string(),
@@ -222,8 +226,57 @@ fn alerts(r: &ComparisonReport<'_>) -> Vec<String> {
     alerts
 }
 
-fn caution(reason: &ConfidenceReason) -> &'static str {
+/// `["2026-03", "2026-04", "2026-07"]` → `03/2026 a 04/2026 e 07/2026`.
+fn month_list(months: &[YearMonth]) -> String {
+    let show = |m: YearMonth| format!("{:02}/{}", m.month(), m.year());
+    let mut runs: Vec<(YearMonth, YearMonth)> = Vec::new();
+    for month in months {
+        match runs.last_mut() {
+            Some((_, last)) if last.next() == *month => *last = *month,
+            _ => runs.push((*month, *month)),
+        }
+    }
+    let mut parts: Vec<String> = runs
+        .into_iter()
+        .map(|(first, last)| {
+            if first == last {
+                show(first)
+            } else {
+                format!("{} a {}", show(first), show(last))
+            }
+        })
+        .collect();
+    match parts.pop() {
+        Some(last) if !parts.is_empty() => format!("{} e {last}", parts.join(", ")),
+        Some(only) => only,
+        None => String::new(),
+    }
+}
+
+fn caution(reason: &ConfidenceReason, r: &ComparisonReport<'_>) -> String {
     match reason {
+        ConfidenceReason::EmptyMonths => {
+            return format!(
+                "Não há nota de venda em {}. Podem faltar notas.",
+                month_list(&r.input.empty_months)
+            );
+        }
+        ConfidenceReason::IncompleteRbt12 => {
+            let new_company = if r.activity_started_on.is_none() {
+                " Se a empresa é nova, falta informar a data de abertura."
+            } else {
+                ""
+            };
+            return format!(
+                "O faturamento de 12 meses foi calculado sem nenhuma venda em {}. Se faltam \
+                 notas, a alíquota pode ser maior.{new_company}",
+                month_list(&r.input.rbt12_empty_months)
+            );
+        }
+        ConfidenceReason::MissingPurchases => {
+            "Nenhuma compra foi importada. Sem os créditos das compras, o híbrido parece pior do \
+             que é."
+        }
         ConfidenceReason::ShortPeriod => {
             "As notas cobrem menos de 12 meses, então meses de venda fora do comum pesam mais."
         }
@@ -242,6 +295,7 @@ fn caution(reason: &ConfidenceReason) -> &'static str {
              informado. Podem faltar notas."
         }
     }
+    .to_owned()
 }
 
 fn scale(share: Fraction, break_even: Option<Fraction>) -> ScaleView {
@@ -333,6 +387,19 @@ fn assumptions(r: &ComparisonReport<'_>) -> Vec<[String; 2]> {
                 (Rbt12Source::Entered, _) => {
                     format!("{} (RBT12), informado pelo contador.", r.input.rbt12)
                 }
+                (Rbt12Source::Proportional { period, .. }, n) => format!(
+                    "{} (RBT12), proporcional: média de {} de atividade, levada a 12 meses{}.",
+                    r.input.rbt12,
+                    match period {
+                        PeriodLength::Months(m) => count(m.get(), "mês", "meses"),
+                        PeriodLength::Days(d) => count(d.get(), "dia", "dias"),
+                    },
+                    n.map(|n| format!(", de {}", count(n, "nota", "notas")))
+                        .unwrap_or_default()
+                ),
+                (Rbt12Source::FirstBracket, _) => {
+                    "Nos dois primeiros meses de atividade, vale a 1ª faixa.".to_owned()
+                }
             },
         ],
         [
@@ -360,6 +427,12 @@ fn assumptions(r: &ComparisonReport<'_>) -> Vec<[String; 2]> {
             "Vendas e compras seguem o padrão do período analisado.".to_owned(),
         ],
     ];
+    if let Some(opened) = r.activity_started_on {
+        rows.push([
+            "Abertura da empresa".to_owned(),
+            format!("{}.", day(opened)),
+        ]);
+    }
     if s.assumed_standard_count > 0 {
         rows.push([
             "Clientes sem classificação".to_owned(),
@@ -494,6 +567,24 @@ mod tests {
         assert_eq!(count(1, "nota", "notas"), "1 nota");
         assert_eq!(count(0, "nota", "notas"), "0 notas");
         assert_eq!(count(1_234_567, "nota", "notas"), "1.234.567 notas");
+    }
+
+    #[test]
+    fn groups_months_in_a_row() {
+        let list = |months: &[(u16, u8)]| {
+            let months: Vec<_> = months
+                .iter()
+                .map(|(y, m)| YearMonth::new(*y, *m).expect("month"))
+                .collect();
+            month_list(&months)
+        };
+        assert_eq!(list(&[(2027, 5)]), "05/2027");
+        assert_eq!(list(&[(2026, 12), (2027, 1)]), "12/2026 a 01/2027");
+        assert_eq!(
+            list(&[(2026, 3), (2026, 5), (2026, 6), (2026, 9)]),
+            "03/2026, 05/2026 a 06/2026 e 09/2026"
+        );
+        assert_eq!(list(&[]), "");
     }
 
     #[test]

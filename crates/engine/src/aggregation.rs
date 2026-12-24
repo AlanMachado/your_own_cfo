@@ -3,11 +3,12 @@
 //! Pure: the caller loads the invoices (already without cancelled ones), the accountant's
 //! customer classification and the settings, and passes them in.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+use crate::calendar::YearMonth;
 use crate::comparison::{ComparisonInput, PeriodLength, Rbt12Source};
 use crate::error::CalcError;
 use crate::rules::{Annex, CbsIbsRates, Rules};
@@ -33,6 +34,8 @@ pub enum Buyer {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sale {
+    /// Month of issue.
+    pub month: YearMonth,
     /// Gross revenue of the invoice.
     pub amount: Money,
     pub buyer: Buyer,
@@ -234,6 +237,30 @@ impl PeriodInvoices {
         }
         (total.max(Money::ZERO), count)
     }
+
+    /// Which of `months` have no sale that counts under the CFOP setting. In a company that
+    /// is open, that usually means invoices nobody imported.
+    pub fn months_without_sales(&self, months: &[YearMonth], cfops: &SaleCfops) -> Vec<YearMonth> {
+        let with_sales: BTreeSet<YearMonth> = self
+            .sales
+            .iter()
+            .filter(|s| s.counted(cfops).is_some())
+            .map(|s| s.month)
+            .collect();
+        months
+            .iter()
+            .copied()
+            .filter(|m| !with_sales.contains(m))
+            .collect()
+    }
+}
+
+/// The time the invoices cover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Period {
+    pub length: PeriodLength,
+    /// Calendar months entirely inside the period: each one should have sales.
+    pub whole_months: Vec<YearMonth>,
 }
 
 /// The company, as far as the aggregation is concerned.
@@ -242,6 +269,8 @@ pub struct CompanyProfile {
     pub annex: Annex,
     pub rbt12: Money,
     pub rbt12_source: Rbt12Source,
+    /// Months without sales behind an RBT12 that came from the invoices.
+    pub rbt12_empty_months: Vec<YearMonth>,
     /// CNPJ customers the accountant marked as paying IBS and CBS in the DAS.
     pub simples_customers: HashSet<String>,
     /// Every CNPJ customer the accountant classified, whatever the regime.
@@ -329,11 +358,12 @@ fn deduct(value: Money, deduction: Money) -> (Money, Money) {
 ///   other Simples suppliers give only what they owe in the DAS; the rest gives nothing.
 /// - Confidence (RN-10): a sale counts as classified when its regime comes from the invoice
 ///   itself (an individual) or from the accountant (a classified CNPJ).
+///   The months without any sale go along, because they may be invoices nobody imported.
 /// - Settings (RN-14): the accountant decides which CFOPs are sales and how to treat the
 ///   credit of invoices issued while CBS and IBS were being tested.
 pub fn aggregate(
     company: &CompanyProfile,
-    period: PeriodLength,
+    period: &Period,
     invoices: &PeriodInvoices,
     rules: &Rules,
     settings: &Settings,
@@ -461,10 +491,12 @@ pub fn aggregate(
 
     Ok(Aggregation {
         input: ComparisonInput {
-            period,
+            period: period.length,
+            empty_months: invoices.months_without_sales(&period.whole_months, &settings.sale_cfops),
             annex: company.annex,
             rbt12: company.rbt12,
             rbt12_source: company.rbt12_source,
+            rbt12_empty_months: company.rbt12_empty_months.clone(),
             sales_to_individuals: to_individuals,
             sales_to_standard_regime: to_standard,
             sales_to_simples: to_simples,
@@ -498,6 +530,7 @@ mod tests {
 
     fn sale(amount: Decimal, buyer: Buyer) -> Sale {
         Sale {
+            month: january(),
             amount: brl(amount),
             buyer,
             by_cfop: Vec::new(),
@@ -507,6 +540,7 @@ mod tests {
     /// An invoice to a consumer with items under several CFOPs.
     fn sale_by_cfop(items: &[(&str, Decimal)]) -> Sale {
         Sale {
+            month: january(),
             amount: items.iter().map(|(_, amount)| brl(*amount)).sum(),
             buyer: Buyer::Individual,
             by_cfop: items
@@ -540,12 +574,22 @@ mod tests {
             annex: Annex::I,
             rbt12: Money::ZERO,
             rbt12_source: Rbt12Source::Computed,
+            rbt12_empty_months: Vec::new(),
             simples_customers: set(simples),
             classified_customers: set(classified),
         }
     }
 
-    const MONTH: PeriodLength = PeriodLength::Months(NonZeroU32::MIN);
+    fn january() -> YearMonth {
+        YearMonth::new(2027, 1).expect("valid month")
+    }
+
+    fn month() -> Period {
+        Period {
+            length: PeriodLength::Months(NonZeroU32::MIN),
+            whole_months: vec![january()],
+        }
+    }
 
     fn only(cfops: &[&str]) -> Settings {
         Settings {
@@ -572,7 +616,40 @@ mod tests {
     }
 
     fn run_with(invoices: &PeriodInvoices, settings: &Settings) -> Aggregation {
-        aggregate(&profile(&[], &[]), MONTH, invoices, &rules(), settings).expect("aggregates")
+        aggregate(&profile(&[], &[]), &month(), invoices, &rules(), settings).expect("aggregates")
+    }
+
+    #[test]
+    fn finds_the_months_without_a_sale_that_counts() {
+        let march = january().next().next();
+        let period = Period {
+            length: PeriodLength::Months(NonZeroU32::MIN),
+            whole_months: vec![january(), january().next(), march],
+        };
+        let invoices = PeriodInvoices {
+            sales: vec![
+                sale_by_cfop(&[("5102", dec!(100))]),
+                Sale {
+                    month: march,
+                    ..sale_by_cfop(&[("5910", dec!(100))])
+                },
+            ],
+            // A return is not a sale: February stays empty.
+            sale_returns: vec![Sale {
+                month: january().next(),
+                ..sale(dec!(10), Buyer::Individual)
+            }],
+            ..PeriodInvoices::default()
+        };
+        let empty = |settings: &Settings| {
+            aggregate(&profile(&[], &[]), &period, &invoices, &rules(), settings)
+                .expect("aggregates")
+                .input
+                .empty_months
+        };
+        assert_eq!(empty(&Settings::default()), [january().next()]);
+        // Under a CFOP list, March only has a bonus shipment.
+        assert_eq!(empty(&only(&["5102"])), [january().next(), march]);
     }
 
     #[test]
@@ -588,8 +665,14 @@ mod tests {
         };
         let company = profile(&["22222222000191"], &["22222222000191", "33333333000191"]);
 
-        let agg = aggregate(&company, MONTH, &invoices, &rules(), &Settings::default())
-            .expect("aggregates");
+        let agg = aggregate(
+            &company,
+            &month(),
+            &invoices,
+            &rules(),
+            &Settings::default(),
+        )
+        .expect("aggregates");
 
         assert_eq!(agg.input.sales_to_individuals, brl(dec!(100)));
         assert_eq!(agg.input.sales_to_simples, brl(dec!(300)));
@@ -717,7 +800,7 @@ mod tests {
         };
         let error = aggregate(
             &profile(&[], &[]),
-            MONTH,
+            &month(),
             &invoices,
             &rules(),
             &Settings::default(),

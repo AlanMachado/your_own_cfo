@@ -5,6 +5,7 @@
 //! Business rules cited as RN-xx are defined in the Phase 1 requirements document.
 
 pub mod aggregation;
+pub mod calendar;
 pub mod comparison;
 pub mod error;
 pub mod rules;
@@ -14,9 +15,10 @@ pub mod trace;
 pub mod values;
 
 pub use aggregation::{
-    Aggregation, AggregationSummary, Buyer, CompanyProfile, PeriodInvoices, Purchase, Sale,
+    Aggregation, AggregationSummary, Buyer, CompanyProfile, Period, PeriodInvoices, Purchase, Sale,
     aggregate,
 };
+pub use calendar::YearMonth;
 pub use comparison::{
     Comparison, ComparisonInput, ComparisonWarning, Confidence, ConfidenceReason, PeriodLength,
     Rbt12Source, RecommendationReason, RegimeResult, Scenario, SimplesRegime, compare,

@@ -1,3 +1,4 @@
+use chrono::NaiveDate;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -12,6 +13,8 @@ pub struct Company {
     pub annex: String,
     /// RBT12 typed by the accountant; `None` = computed from the invoices.
     pub rbt12: Option<rust_decimal::Decimal>,
+    /// Day the company was opened; `None` = the accountant did not inform it.
+    pub activity_started_on: Option<NaiveDate>,
     /// Due date for invoices without installments (e.g. NFS-e), in days after issue.
     pub default_due_days: i16,
 }
@@ -46,7 +49,8 @@ pub async fn upsert_company(
            VALUES ($1, $2, $3, $4)
            ON CONFLICT (office_id, cnpj)
            DO UPDATE SET legal_name = EXCLUDED.legal_name, annex = EXCLUDED.annex
-           RETURNING id, office_id, cnpj, legal_name, annex, rbt12, default_due_days"#,
+           RETURNING id, office_id, cnpj, legal_name, annex, rbt12, activity_started_on,
+                  default_due_days"#,
         office_id,
         cnpj,
         legal_name,
@@ -59,7 +63,9 @@ pub async fn upsert_company(
 pub async fn get_company(pool: &PgPool, id: Uuid) -> Result<Company, DbError> {
     sqlx::query_as!(
         Company,
-        "SELECT id, office_id, cnpj, legal_name, annex, rbt12, default_due_days FROM company WHERE id = $1",
+        r#"SELECT id, office_id, cnpj, legal_name, annex, rbt12, activity_started_on,
+                  default_due_days
+             FROM company WHERE id = $1"#,
         id
     )
     .fetch_optional(pool)
@@ -88,6 +94,22 @@ pub async fn set_rbt12(
     Ok(())
 }
 
+/// Sets (or clears, with `None`) the day the company was opened.
+pub async fn set_activity_start(
+    pool: &PgPool,
+    company_id: Uuid,
+    started_on: Option<NaiveDate>,
+) -> Result<(), DbError> {
+    sqlx::query!(
+        "UPDATE company SET activity_started_on = $2 WHERE id = $1",
+        company_id,
+        started_on
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn find_company(
     pool: &PgPool,
     office_id: Uuid,
@@ -95,7 +117,8 @@ pub async fn find_company(
 ) -> Result<Option<Company>, DbError> {
     Ok(sqlx::query_as!(
         Company,
-        r#"SELECT id, office_id, cnpj, legal_name, annex, rbt12, default_due_days
+        r#"SELECT id, office_id, cnpj, legal_name, annex, rbt12, activity_started_on,
+                  default_due_days
              FROM company WHERE office_id = $1 AND cnpj = $2"#,
         office_id,
         cnpj

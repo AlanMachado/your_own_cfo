@@ -124,6 +124,10 @@ enum Command {
         /// RBT12 typed by the accountant; without it, computed from the invoices.
         #[arg(long)]
         rbt12: Option<Decimal>,
+        /// Day the company was opened, as in its CNPJ registration (YYYY-MM-DD). Without it, a
+        /// new company is treated as an old one with missing invoices.
+        #[arg(long)]
+        activity_start: Option<NaiveDate>,
         /// Run right away instead of leaving it for a running worker.
         #[arg(long)]
         now: bool,
@@ -308,10 +312,12 @@ async fn main() -> anyhow::Result<()> {
             to,
             rules_on,
             rbt12,
+            activity_start,
             now,
         } => {
             let company = dev_company(&pool, &cnpj).await?;
             db::companies::set_rbt12(&pool, company.id, rbt12).await?;
+            db::companies::set_activity_start(&pool, company.id, activity_start).await?;
             let payload = RecalculationPayload {
                 company_id: company.id,
                 period_from: from,

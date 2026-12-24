@@ -63,6 +63,19 @@ pub async fn period_documents(
     .await?)
 }
 
+/// When the company's oldest non-cancelled invoice was issued.
+pub async fn first_invoice_at(
+    pool: &PgPool,
+    company_id: Uuid,
+) -> Result<Option<DateTime<Utc>>, DbError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT min(issued_at) FROM fiscal_document WHERE company_id = $1 AND NOT cancelled",
+        company_id
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 /// A CNPJ customer the accountant classified by hand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomerClassification {

@@ -15,7 +15,7 @@ use thiserror::Error;
 
 /// Part of the file name of every report. Raise it when the template or its texts change, so
 /// that a new layout never overwrites a report already delivered.
-pub const TEMPLATE_VERSION: u32 = 1;
+pub const TEMPLATE_VERSION: u32 = 2;
 
 #[derive(Debug, Error)]
 pub enum ReportError {
@@ -69,8 +69,10 @@ pub struct ComparisonReport<'a> {
     pub period: (NaiveDate, NaiveDate),
     /// First and last day of the semester the option is for.
     pub semester: (NaiveDate, NaiveDate),
-    /// Invoices behind a computed RBT12.
+    /// Invoices behind an RBT12 that came from them.
     pub rbt12_invoices: Option<u32>,
+    /// Day the company was opened, when the accountant informed it.
+    pub activity_started_on: Option<NaiveDate>,
     pub input: &'a ComparisonInput,
     pub summary: &'a AggregationSummary,
     pub settings: &'a ResolvedSettings,
