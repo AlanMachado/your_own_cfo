@@ -24,7 +24,7 @@ pub fn date(y: i32, m: u32, d: u32) -> NaiveDate {
 }
 
 pub fn at(day: NaiveDate) -> DateTime<FixedOffset> {
-    comparison::day_start(day).expect("valid day") + chrono::Duration::hours(10)
+    format!("{day}T10:00:00-03:00").parse().expect("valid day")
 }
 
 pub fn brl(v: Decimal) -> Money {
@@ -116,7 +116,8 @@ pub async fn insert(pool: &PgPool, company_id: Uuid, doc: &Doc) -> String {
         doc_type: "nfe55",
         purpose: doc.purpose,
         issued_at: at(doc.day),
-        issuer_cnpj: doc.issuer.into(),
+        accrual_date: doc.day,
+        issuer_cnpj: Some(doc.issuer.into()),
         issuer_crt: doc.issuer_crt,
         issuer_ibs_cbs_regime: None,
         recipient_tax_id: doc.recipient.map(|(_, id)| id.to_owned()),
@@ -133,6 +134,7 @@ pub async fn insert(pool: &PgPool, company_id: Uuid, doc: &Doc) -> String {
         cofins: dec!(0),
         cbs_ibs_informed: !doc.cbs.is_zero(),
         revenue_by_cfop: vec![(doc.cfop.into(), doc.total)],
+        exported_service: false,
         xml_key: format!("xml/test/{access_key}.xml.gz"),
         xml_sha256: "0".repeat(64),
         keep_until: date(2096, 12, 31),

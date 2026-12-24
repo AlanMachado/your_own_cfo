@@ -1,4 +1,4 @@
-//! 44-digit access key ("chave de acesso") of NF-e and NFC-e.
+//! Access key ("chave de acesso"): 44 digits on NF-e and NFC-e, 50 characters on the NFS-e.
 
 use crate::error::ParseError;
 
@@ -36,6 +36,25 @@ pub fn validate(raw: &str) -> Result<String, ParseError> {
     Ok(key.to_owned())
 }
 
+/// Validates the format of an NFS-e key. Accepts the `Id` attribute with its `NFS` prefix.
+///
+/// Keys issued since layout 1.02 may have letters, in the CNPJ and in the final code. The check
+/// digit is not verified: the documentation at hand does not say how letters enter it.
+pub fn validate_nfse(raw: &str) -> Result<String, ParseError> {
+    let key = raw.trim().trim_start_matches("NFS");
+    let valid = key.len() == 50
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        // City code (7), generating environment (1) and kind of taxpayer id (1).
+        && key.bytes().take(9).all(|b| b.is_ascii_digit());
+    if valid {
+        Ok(key.to_owned())
+    } else {
+        Err(ParseError::InvalidAccessKey(raw.to_owned()))
+    }
+}
+
 /// Document model (key positions 21 and 22): `55` NF-e, `65` NFC-e.
 pub fn model(key: &str) -> Option<&str> {
     key.get(20..22)
@@ -51,6 +70,19 @@ mod tests {
         assert_eq!(validate(key), Ok(key.to_owned()));
         assert_eq!(validate(&format!("NFe{key}")), Ok(key.to_owned()));
         assert_eq!(model(key), Some("55"));
+    }
+
+    #[test]
+    fn accepts_nfse_keys_with_letters() {
+        let digits = "23044002223456789000100000000000000127030000000017";
+        let letters = "23044002212ABC34501DE350000000000127030000100A1Z07";
+        for key in [digits, letters] {
+            assert_eq!(key.len(), 50);
+            assert_eq!(validate_nfse(&format!("NFS{key}")), Ok(key.to_owned()));
+        }
+        assert!(validate_nfse(&digits[1..]).is_err());
+        assert!(validate_nfse(&letters.to_lowercase()).is_err());
+        assert!(validate_nfse(&digits.replacen('2', "X", 1)).is_err());
     }
 
     #[test]

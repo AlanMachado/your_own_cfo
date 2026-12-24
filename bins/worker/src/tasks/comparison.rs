@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU32;
 
 use anyhow::{Context, anyhow, bail};
-use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate, Utc};
+use chrono::{Datelike, Months, NaiveDate, Utc};
 use db::PgPool;
 use db::rules::{RuleSet, TestRates};
 use engine::{
@@ -19,9 +19,6 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::settings;
-
-/// Brazil has had no daylight saving time since 2019; every period boundary is local midnight.
-pub(crate) const BRASILIA_OFFSET_SECONDS: i32 = -3 * 3600;
 
 /// Payload of a `JobKind::Recalculation` job. Both dates are inclusive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,23 +58,6 @@ pub struct ComparisonOutcome {
     pub rules_validated: bool,
     pub input: StoredInput,
     pub comparison: Comparison,
-}
-
-/// Midnight in Brasília at the start of `date`.
-pub fn day_start(date: NaiveDate) -> anyhow::Result<DateTime<FixedOffset>> {
-    let offset = FixedOffset::east_opt(BRASILIA_OFFSET_SECONDS).ok_or(anyhow!("offset"))?;
-    date.and_hms_opt(0, 0, 0)
-        .and_then(|t| t.and_local_timezone(offset).single())
-        .ok_or_else(|| anyhow!("invalid date {date}"))
-}
-
-/// `[from, to + 1 day)` in Brasília time.
-fn period_bounds(
-    from: NaiveDate,
-    to: NaiveDate,
-) -> anyhow::Result<(DateTime<FixedOffset>, DateTime<FixedOffset>)> {
-    let next = to.succ_opt().ok_or_else(|| anyhow!("invalid date {to}"))?;
-    Ok((day_start(from)?, day_start(next)?))
 }
 
 /// First and last day of the 12 months that make up the RBT12 of the period's first month.
@@ -321,12 +301,11 @@ pub fn split_documents(
     company_cnpj: &str,
     test_periods: &[TestRates],
 ) -> anyhow::Result<PeriodInvoices> {
-    let brasilia = FixedOffset::east_opt(BRASILIA_OFFSET_SECONDS).ok_or(anyhow!("offset"))?;
     let mut invoices = PeriodInvoices::default();
     for d in documents {
-        let issued_by_company = d.issuer_cnpj.trim() == company_cnpj;
-        let issued_on = d.issued_at.with_timezone(&brasilia).date_naive();
-        let month = year_month(issued_on)?;
+        let issuer = d.issuer_cnpj.as_deref().map(str::trim);
+        let issued_by_company = issuer == Some(company_cnpj);
+        let month = year_month(d.accrual_date)?;
         let sale = || Sale {
             month,
             amount: Money::new(d.revenue),
@@ -338,9 +317,9 @@ pub fn split_documents(
                     _ => Buyer::Individual,
                 }
             } else {
-                Buyer::Company {
-                    cnpj: d.issuer_cnpj.trim().to_owned(),
-                }
+                issuer.map_or(Buyer::Individual, |cnpj| Buyer::Company {
+                    cnpj: cnpj.to_owned(),
+                })
             },
             // On an invoice issued by the buyer, the CFOP is the buyer's.
             by_cfop: if issued_by_company {
@@ -352,8 +331,9 @@ pub fn split_documents(
             } else {
                 Vec::new()
             },
+            exported_service: d.exported_service,
         };
-        let test_rates = test_rates_on(test_periods, issued_on)?;
+        let test_rates = test_rates_on(test_periods, d.accrual_date)?;
         // On an entry the company issues itself, the CRT is the company's, not the supplier's.
         let from_supplier = |code: Option<i16>| code.filter(|_| !issued_by_company);
         let purchase = || Purchase {
@@ -368,6 +348,7 @@ pub fn split_documents(
             cbs_ibs_informed: d.cbs_ibs_informed,
             net_amount: Money::new(d.revenue),
             icms: Money::new(d.icms),
+            iss: Money::new(d.iss),
             pis: Money::new(d.pis),
             cofins: Money::new(d.cofins),
         };
@@ -425,11 +406,9 @@ async fn check_activity_start(
     if opened > period_to {
         bail!("the company was opened on {opened}, after the period ends on {period_to}");
     }
-    let opened_at = day_start(opened)?;
-    match db::comparison::first_invoice_at(pool, company_id).await? {
-        Some(first) if first < opened_at => {
-            let day = first.with_timezone(&opened_at.timezone()).date_naive();
-            bail!("the company has an invoice from {day}, before its activity start on {opened}")
+    match db::comparison::first_invoice_on(pool, company_id).await? {
+        Some(first) if first < opened => {
+            bail!("the company has an invoice from {first}, before its activity start on {opened}")
         }
         _ => Ok(()),
     }
@@ -481,8 +460,7 @@ pub async fn run(
     let settings = settings::effective(pool, &company).await?;
     let test_periods = db::rules::test_rates(pool).await?;
     let load = async |start: NaiveDate, last: NaiveDate| {
-        let (from, to) = period_bounds(start, last)?;
-        let documents = db::comparison::period_documents(pool, company_id, from, to).await?;
+        let documents = db::comparison::period_documents(pool, company_id, start, last).await?;
         split_documents(&documents, company.cnpj.trim(), &test_periods)
     };
 
@@ -600,13 +578,6 @@ mod tests {
 
     fn date(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).expect("valid date")
-    }
-
-    #[test]
-    fn period_bounds_cover_whole_days_in_brasilia() {
-        let (from, to) = period_bounds(date(2027, 1, 1), date(2027, 1, 31)).expect("bounds");
-        assert_eq!(from.to_rfc3339(), "2027-01-01T00:00:00-03:00");
-        assert_eq!(to.to_rfc3339(), "2027-02-01T00:00:00-03:00");
     }
 
     #[test]
@@ -786,14 +757,15 @@ mod tests {
                     ibs: dec!(0),
                     simples_cbs: dec!(0),
                     simples_ibs: dec!(0),
-                    issuer_cnpj: issuer.into(),
+                    issuer_cnpj: Some(issuer.into()),
                     issuer_crt: Some(3),
                     issuer_ibs_cbs_regime: None,
                     recipient_kind: recipient.map(|(kind, _)| kind.into()),
                     recipient_tax_id: recipient.map(|(_, id)| id.into()),
-                    // 23:30 on December 31 in Brasília, already January in UTC.
-                    issued_at: "2027-01-01T02:30:00Z".parse().expect("timestamp"),
+                    accrual_date: date(2026, 12, 31),
+                    exported_service: false,
                     icms: dec!(0),
+                    iss: dec!(0),
                     pis: dec!(0),
                     cofins: dec!(0),
                     cbs_ibs_informed: true,

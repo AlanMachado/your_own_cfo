@@ -95,7 +95,7 @@ fn report(case: &Case) -> ComparisonReport<'_> {
         company: "Padaria Exemplo Ltda",
         cnpj: "12345678000199",
         calculation_id: "00000000-0000-0000-0000-000000000001",
-        engine_version: "0.7.0",
+        engine_version: "0.8.0",
         calculated_on: date(2027, 3, 10),
         period: (date(2027, 1, 1), date(2027, 1, 31)),
         semester: (date(2027, 7, 1), date(2027, 12, 31)),
@@ -221,6 +221,7 @@ fn renders_every_optional_part() {
         purchases_with_credit_count: 212,
         purchases_without_credit_count: 31,
         standard_suppliers_without_tax_count: 12,
+        simples_suppliers_without_tax_count: 31,
         converted_credits: Money::new(dec!(410.25)),
         estimated_credits: Money::new(dec!(98.10)),
         ..AggregationSummary::default()

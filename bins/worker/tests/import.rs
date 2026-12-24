@@ -75,7 +75,6 @@ fn mixed_zip() -> Bytes {
             fixture("nfe55_unauthorized.xml"),
         ),
         ("notas/cte.xml", fixture("cte.xml")),
-        ("notas/nfse_national.xml", fixture("nfse_national.xml")),
         ("notas/danfe.pdf", b"%PDF-1.7 synthetic".to_vec()),
         ("__MACOSX/notas/._nfe55_authorized.xml", b"junk".to_vec()),
     ])
@@ -89,19 +88,16 @@ async fn imports_mixed_zip() {
     let (counters, status) = import_zip(&env, &company, mixed_zip()).await;
 
     assert_eq!(status, "done");
-    assert_eq!(counters.total, 7, "macOS clutter is not counted");
+    assert_eq!(counters.total, 6, "macOS clutter is not counted");
     assert_eq!(counters.new_documents, 2);
     assert_eq!(counters.cancellations, 1);
-    assert_eq!(counters.failed, 3);
+    assert_eq!(counters.failed, 2);
     assert_eq!(counters.ignored, 1);
     assert_eq!(counters.duplicated, 0);
     assert_eq!(counters.other_cnpj, 0);
     let mut codes: Vec<&str> = counters.errors.iter().map(|e| e.code.as_str()).collect();
     codes.sort_unstable();
-    assert_eq!(
-        codes,
-        ["NOT_AUTHORIZED", "NOT_IMPLEMENTED", "UNSUPPORTED_TYPE"]
-    );
+    assert_eq!(codes, ["NOT_AUTHORIZED", "UNSUPPORTED_TYPE"]);
 
     let documents = db::documents::list_documents(&env.pool, company.id)
         .await
@@ -115,12 +111,12 @@ async fn imports_mixed_zip() {
     assert_eq!(nfe.direction, "outbound");
     assert_eq!(nfe.installments, 2);
     assert_eq!(nfe.keep_until.to_string(), "2032-12-31");
-    let day = |text: &str| text.parse().expect("timestamp");
+    let day = |text: &str| text.parse().expect("date");
     let stored = db::comparison::period_documents(
         &env.pool,
         company.id,
-        day("2027-01-01T00:00:00-03:00"),
-        day("2027-02-01T00:00:00-03:00"),
+        day("2027-01-01"),
+        day("2027-01-31"),
     )
     .await
     .expect("reads");

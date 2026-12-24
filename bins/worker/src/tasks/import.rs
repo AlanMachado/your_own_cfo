@@ -232,6 +232,7 @@ async fn process_file(
                     Purpose::DebitNote => "debit_note",
                 },
                 issued_at: doc.issued_at,
+                accrual_date: doc.accrual_date,
                 issuer_cnpj: doc.issuer_cnpj.clone(),
                 issuer_crt: doc.issuer_crt.map(i16::from),
                 issuer_ibs_cbs_regime: doc.ibs_cbs_regime.map(i16::from),
@@ -253,8 +254,9 @@ async fn process_file(
                     .iter()
                     .map(|(cfop, revenue)| (cfop.clone(), revenue.value()))
                     .collect(),
-                xml_key: key,
-                xml_sha256: sha,
+                exported_service: doc.exported_service,
+                xml_key: key.clone(),
+                xml_sha256: sha.clone(),
                 keep_until: keep_until(doc.issued_at.date_naive()),
                 import_batch_id: Some(batch_id),
             };
@@ -272,6 +274,20 @@ async fn process_file(
                 counters.new_documents += 1;
             } else {
                 counters.duplicated += 1;
+            }
+            // The cancellation event of the replaced invoice may not be in the ZIP. Without it,
+            // the same service would count twice.
+            if let Some(replaced) = &doc.replaces {
+                let cancellation = NewCancellation {
+                    company_id: company.id,
+                    access_key: replaced.clone(),
+                    cancelled_at: doc.issued_at,
+                    xml_key: key,
+                    xml_sha256: sha,
+                    keep_until: keep_until(doc.issued_at.date_naive()),
+                    import_batch_id: Some(batch_id),
+                };
+                db::documents::insert_cancellation(conn, &cancellation).await?;
             }
         }
         ParsedFile::Cancellation(event) => {

@@ -1,7 +1,7 @@
 //! Data for the regime comparison: invoices of a period, customer classification and
 //! stored calculations (RN-13).
 
-use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -11,7 +11,7 @@ use crate::DbError;
 /// A non-cancelled invoice of the period, with only what the comparison needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeriodDocument {
-    pub issued_at: DateTime<Utc>,
+    pub accrual_date: NaiveDate,
     pub direction: String,
     pub purpose: String,
     pub total: Decimal,
@@ -21,10 +21,11 @@ pub struct PeriodDocument {
     pub simples_cbs: Decimal,
     pub simples_ibs: Decimal,
     pub icms: Decimal,
+    pub iss: Decimal,
     pub pis: Decimal,
     pub cofins: Decimal,
     pub cbs_ibs_informed: bool,
-    pub issuer_cnpj: String,
+    pub issuer_cnpj: Option<String>,
     pub issuer_crt: Option<i16>,
     pub issuer_ibs_cbs_regime: Option<i16>,
     pub recipient_tax_id: Option<String>,
@@ -32,19 +33,20 @@ pub struct PeriodDocument {
     /// CFOPs of the document, sorted, and the revenue of each one in `cfop_revenues`.
     pub cfops: Vec<String>,
     pub cfop_revenues: Vec<Decimal>,
+    pub exported_service: bool,
 }
 
-/// Non-cancelled invoices issued in `[from, to)`.
+/// Non-cancelled invoices whose accrual date is between two days, both included.
 pub async fn period_documents(
     pool: &PgPool,
     company_id: Uuid,
-    from: DateTime<FixedOffset>,
-    to: DateTime<FixedOffset>,
+    from: NaiveDate,
+    to: NaiveDate,
 ) -> Result<Vec<PeriodDocument>, DbError> {
     Ok(sqlx::query_as!(
         PeriodDocument,
-        r#"SELECT issued_at, direction, purpose, total, revenue, cbs, ibs, simples_cbs, simples_ibs,
-                  icms, pis, cofins, cbs_ibs_informed,
+        r#"SELECT accrual_date, direction, purpose, total, revenue, cbs, ibs, simples_cbs, simples_ibs,
+                  icms, iss, pis, cofins, cbs_ibs_informed, exported_service,
                   issuer_cnpj, issuer_crt, issuer_ibs_cbs_regime, recipient_tax_id, recipient_kind,
                   ARRAY(SELECT c.cfop FROM fiscal_document_cfop c
                          WHERE c.company_id = d.company_id AND c.access_key = d.access_key
@@ -53,8 +55,8 @@ pub async fn period_documents(
                          WHERE c.company_id = d.company_id AND c.access_key = d.access_key
                          ORDER BY c.cfop) AS "cfop_revenues!: Vec<Decimal>"
              FROM fiscal_document d
-            WHERE company_id = $1 AND NOT cancelled AND issued_at >= $2 AND issued_at < $3
-            ORDER BY issued_at, access_key"#,
+            WHERE company_id = $1 AND NOT cancelled AND accrual_date BETWEEN $2 AND $3
+            ORDER BY accrual_date, issued_at, access_key"#,
         company_id,
         from,
         to
@@ -63,13 +65,13 @@ pub async fn period_documents(
     .await?)
 }
 
-/// When the company's oldest non-cancelled invoice was issued.
-pub async fn first_invoice_at(
+/// Accrual date of the company's oldest non-cancelled invoice.
+pub async fn first_invoice_on(
     pool: &PgPool,
     company_id: Uuid,
-) -> Result<Option<DateTime<Utc>>, DbError> {
+) -> Result<Option<NaiveDate>, DbError> {
     Ok(sqlx::query_scalar!(
-        "SELECT min(issued_at) FROM fiscal_document WHERE company_id = $1 AND NOT cancelled",
+        "SELECT min(accrual_date) FROM fiscal_document WHERE company_id = $1 AND NOT cancelled",
         company_id
     )
     .fetch_one(pool)

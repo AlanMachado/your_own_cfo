@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic NFS-e cancellation event for tests, without signature. -->
+<evento xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01">
+  <infEvento Id="EVT23044002223456789000100000000000000627030000000065101101001">
+    <verAplic>EXAMPLE_1.0</verAplic>
+    <ambGer>2</ambGer>
+    <nSeqEvento>001</nSeqEvento>
+    <dhProc>2027-03-13T09:00:05-03:00</dhProc>
+    <nDFSe>7</nDFSe>
+    <pedRegEvento versao="1.01">
+      <infPedReg Id="PRE23044002223456789000100000000000000627030000000065101101">
+        <tpAmb>1</tpAmb>
+        <verAplic>EXAMPLE_1.0</verAplic>
+        <dhEvento>2027-03-13T09:00:00-03:00</dhEvento>
+        <CNPJAutor>23456789000100</CNPJAutor>
+        <chNFSe>23044002223456789000100000000000000627030000000065</chNFSe>
+        <e101101>
+          <xDesc>Cancelamento de NFS-e</xDesc>
+          <cMotivo>1</cMotivo>
+          <xMotivo>Issued by mistake in this example</xMotivo>
+        </e101101>
+      </infPedReg>
+    </pedRegEvento>
+  </infEvento>
+</evento>

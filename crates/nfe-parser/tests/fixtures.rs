@@ -30,7 +30,7 @@ fn parses_authorized_nfe() {
     assert_eq!(d.doc_type, DocumentType::Nfe55);
     assert_eq!(d.access_key, "23270112345678000199550010000000011000000010");
     assert_eq!(d.issued_at.to_rfc3339(), "2027-01-15T10:30:00-03:00");
-    assert_eq!(d.issuer_cnpj, "12345678000199");
+    assert_eq!(d.issuer_cnpj.as_deref(), Some("12345678000199"));
     assert_eq!(d.issuer_crt, Some(1));
     assert_eq!(d.ibs_cbs_regime, Some(1));
     assert_eq!(d.operation, OperationType::Exit);
@@ -193,9 +193,17 @@ fn rejects_unauthorized_nfe() {
 }
 
 #[test]
-fn national_nfse_not_implemented_yet() {
-    let error = parse(&fixture("nfse_national.xml")).expect_err("not parsed yet");
-    assert_eq!(error.code(), "NOT_IMPLEMENTED");
+fn rejects_an_nfe_of_the_test_environment() {
+    let test = [("<mod>55</mod>", "<mod>55</mod><tpAmb>2</tpAmb>")];
+    assert_eq!(edited(&test), Err(ParseError::TestDocument));
+}
+
+/// The date the issuer sees, even when it is already the next year in UTC.
+#[test]
+fn an_nfe_counts_on_the_day_it_was_issued() {
+    let d = edited(&[("2027-01-15T10:30:00-03:00", "2026-12-31T23:30:00-03:00")]).expect("parses");
+    assert_eq!(d.accrual_date.to_string(), "2026-12-31");
+    assert_eq!(d.replaces, None);
 }
 
 #[test]

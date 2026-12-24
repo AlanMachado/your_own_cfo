@@ -17,7 +17,10 @@ pub struct NewDocument {
     /// `normal`, `complementary`, `adjustment`, `return`, `credit_note` or `debit_note`.
     pub purpose: &'static str,
     pub issued_at: DateTime<FixedOffset>,
-    pub issuer_cnpj: String,
+    /// Day the operation counts for taxes.
+    pub accrual_date: NaiveDate,
+    /// `None` when the service provider is an individual or a company abroad.
+    pub issuer_cnpj: Option<String>,
     pub issuer_crt: Option<i16>,
     pub issuer_ibs_cbs_regime: Option<i16>,
     pub recipient_tax_id: Option<String>,
@@ -37,6 +40,7 @@ pub struct NewDocument {
     pub simples_ibs: Decimal,
     /// Revenue of each CFOP. Empty for documents that do not use CFOPs (NFS-e).
     pub revenue_by_cfop: Vec<(String, Decimal)>,
+    pub exported_service: bool,
     pub xml_key: String,
     pub xml_sha256: String,
     pub keep_until: NaiveDate,
@@ -78,9 +82,9 @@ pub async fn insert_document(
               recipient_tax_id, recipient_kind, total, icms, iss, cbs, ibs,
               xml_key, xml_sha256, keep_until, import_batch_id,
               purpose, revenue, issuer_ibs_cbs_regime, simples_cbs, simples_ibs,
-              pis, cofins, cbs_ibs_informed, cancelled)
+              pis, cofins, cbs_ibs_informed, accrual_date, exported_service, cancelled)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                   $21, $22, $23, $24, $25, $26, $27, $28,
+                   $21, $22, $23, $24, $25, $26, $27, $28, $29, $30,
                    EXISTS (SELECT 1 FROM cancellation_event
                             WHERE company_id = $19 AND access_key = $20))
            ON CONFLICT (company_id, access_key) DO NOTHING"#,
@@ -111,7 +115,9 @@ pub async fn insert_document(
         doc.simples_ibs,
         doc.pis,
         doc.cofins,
-        doc.cbs_ibs_informed
+        doc.cbs_ibs_informed,
+        doc.accrual_date,
+        doc.exported_service
     )
     .execute(&mut *conn)
     .await?

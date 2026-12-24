@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic NFS-e for tests, without signature. CNPJs, CPFs and amounts are fictitious.
+     Layout 1.02, Simples provider paying CBS and IBS in the DAS. Unconditional discount. -->
+<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.02">
+  <infNFSe Id="NFS23044002223456789000100000000000000127030000100A17">
+    <xLocEmi>Fortaleza</xLocEmi>
+    <xLocPrestacao>Fortaleza</xLocPrestacao>
+    <nNFSe>1</nNFSe>
+    <xTribNac>Example service</xTribNac>
+    <verAplic>EXAMPLE_1.0</verAplic>
+    <ambGer>2</ambGer>
+    <tpEmis>1</tpEmis>
+    <cStat>100</cStat>
+    <dhProc>2027-03-20T09:00:00-03:00</dhProc>
+    <nDFSe>1</nDFSe>
+    <emit>
+      <CNPJ>23456789000100</CNPJ>
+      <xNome>Example Provider LTDA</xNome>
+      <enderNac>
+        <xLgr>Example Street</xLgr>
+        <nro>100</nro>
+        <xBairro>Centro</xBairro>
+        <cMun>2304400</cMun>
+        <UF>CE</UF>
+        <CEP>60000000</CEP>
+      </enderNac>
+    </emit>
+    <valores>
+      <vLiq>7500.00</vLiq>
+    </valores>
+    <IBSCBS>
+      <totCIBS>
+        <vTotNF>7500.00</vTotNF>
+        <gTribSN>
+          <pIBSSN>0.01</pIBSSN>
+          <vIBSSN>0.77</vIBSSN>
+          <pCBSSN>0.93</pCBSSN>
+          <vCBSSN>69.44</vCBSSN>
+        </gTribSN>
+      </totCIBS>
+    </IBSCBS>
+    <DPS versao="1.02">
+      <infDPS Id="DPS230440022345678900010000001000000000000001">
+        <tpAmb>1</tpAmb>
+        <dhEmi>2027-03-20T09:00:00-03:00</dhEmi>
+        <verAplic>EXAMPLE_1.0</verAplic>
+        <serie>1</serie>
+        <nDPS>1</nDPS>
+        <dCompet>2027-03-20</dCompet>
+        <tpEmit>1</tpEmit>
+        <finNFSe>0</finNFSe>
+        <cLocEmi>2304400</cLocEmi>
+        <prest>
+          <CNPJ>23456789000100</CNPJ>
+          <regTrib>
+            <opSimpNac>3</opSimpNac>
+            <regApTribSN>1</regApTribSN>
+            <regApIBSCBSSN>1</regApIBSCBSSN>
+            <regEspTrib>0</regEspTrib>
+          </regTrib>
+        </prest>
+        <toma>
+          <CNPJ>98765432000155</CNPJ>
+          <xNome>Example Customer</xNome>
+        </toma>
+        <serv>
+          <locPrest>
+            <cLocPrestacao>2304400</cLocPrestacao>
+          </locPrest>
+          <cServ>
+            <cTribNac>010101</cTribNac>
+            <xDescServ>Example service</xDescServ>
+          </cServ>
+        </serv>
+        <valores>
+          <vServPrest>
+            <vServ>8000.00</vServ>
+          </vServPrest>
+          <vDescCondIncond>
+            <vDescIncond>500.00</vDescIncond>
+          </vDescCondIncond>
+          <trib>
+            <tribMun>
+              <tribISSQN>1</tribISSQN>
+              <tpRetISSQN>1</tpRetISSQN>
+            </tribMun>
+            <totTrib>
+              <indTotTrib>0</indTotTrib>
+            </totTrib>
+          </trib>
+        </valores>
+      </infDPS>
+    </DPS>
+  </infNFSe>
+</NFSe>
