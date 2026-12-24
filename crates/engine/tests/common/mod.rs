@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use engine::{
-    Annex, Apportionment, ComparisonInput, Fraction, Money, PeriodLength, Rbt12Source, Rules,
-    SimplesBracket, TaxRate,
+    Annex, Apportionment, ComparisonInput, Fraction, Money, PeriodLength, RateReduction,
+    Rbt12Source, Rules, SimplesBracket, TaxRate,
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
@@ -33,6 +34,11 @@ pub fn rules_2027() -> Rules {
         cbs_rate: pct(dec!(10.4)),
         ibs_rate: pct(dec!(0.1)),
         revenue_sublimit: None,
+        rate_reductions: BTreeMap::from([
+            (RateReduction::RegulatedProfessions, fraction_pct(dec!(30))),
+            (RateReduction::EssentialItems, fraction_pct(dec!(60))),
+            (RateReduction::ZeroRated, Fraction::ONE),
+        ]),
         brackets: vec![
             SimplesBracket {
                 annex: Annex::I,
@@ -77,6 +83,7 @@ pub fn reference_input(to_individuals: Decimal, to_standard_regime: Decimal) -> 
         sales_to_individuals: brl(to_individuals),
         sales_to_standard_regime: brl(to_standard_regime),
         sales_to_simples: brl(dec!(0)),
+        export_sales: Money::ZERO,
         purchases_with_credit: brl(dec!(6000)),
         cbs_ibs_credits: brl(dec!(630)),
         purchases_without_credit: brl(dec!(0)),

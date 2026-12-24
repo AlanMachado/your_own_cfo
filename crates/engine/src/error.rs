@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::rules::Annex;
+use crate::rules::{Annex, RateReduction};
 use crate::values::Money;
 
 /// Calculation errors. Each variant has a stable code that the API returns to clients.
@@ -33,11 +33,14 @@ pub enum CalcError {
     #[error("field {field} cannot be negative")]
     NegativeValue { field: &'static str },
 
-    #[error("there are no sales in the period")]
+    #[error("there are no domestic sales in the period")]
     NoSales,
 
     #[error("annex {annex:?}, bracket {bracket}: the rules have no ICMS/ISS share of the DAS")]
     MissingIcmsIssShare { annex: Annex, bracket: u8 },
+
+    #[error("the rules do not say how much the reduction {:?} takes away", .reduction.as_str())]
+    MissingRateReduction { reduction: RateReduction },
 
     #[error("invalid setting {field}: {reason}")]
     InvalidSetting { field: &'static str, reason: String },
@@ -62,6 +65,7 @@ impl CalcError {
             CalcError::NegativeValue { .. } => "NEGATIVE_VALUE",
             CalcError::NoSales => "NO_SALES",
             CalcError::MissingIcmsIssShare { .. } => "MISSING_ICMS_ISS_SHARE",
+            CalcError::MissingRateReduction { .. } => "MISSING_RATE_REDUCTION",
             CalcError::InvalidSetting { .. } => "INVALID_SETTING",
         }
     }

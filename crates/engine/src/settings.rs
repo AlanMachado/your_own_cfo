@@ -6,12 +6,13 @@
 //!
 //! Each value comes from the first layer that defines it: company, office, system default.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CalcError;
+use crate::rules::RateReduction;
 use crate::values::{Fraction, Money, TaxRate};
 
 /// Whether the ICMS and ISS paid inside the DAS leave the hybrid regime's CBS and IBS base.
@@ -90,6 +91,63 @@ impl SaleCfops {
     }
 }
 
+/// How much of the domestic revenue is sold under each rate reduction. The rest pays the full
+/// CBS and IBS rates. The same split is assumed for consumers and for companies.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ReducedSales(BTreeMap<RateReduction, Fraction>);
+
+impl ReducedSales {
+    /// Refuses shares that add up to more than all the sales, and the same reduction twice.
+    pub fn new(
+        shares: impl IntoIterator<Item = (RateReduction, Fraction)>,
+    ) -> Result<Self, CalcError> {
+        let mut map = BTreeMap::new();
+        for (reduction, share) in shares {
+            if map.insert(reduction, share).is_some() {
+                return Err(Self::invalid(format!(
+                    "{} appears twice",
+                    reduction.as_str()
+                )));
+            }
+        }
+        let reduced = ReducedSales(map);
+        reduced.full_rate_share()?;
+        Ok(reduced)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (RateReduction, Fraction)> + '_ {
+        self.0.iter().map(|(reduction, share)| (*reduction, *share))
+    }
+
+    /// Share of the sales without any reduction.
+    pub fn full_rate_share(&self) -> Result<Fraction, CalcError> {
+        let reduced: Decimal = self.0.values().map(|share| share.value()).sum();
+        Fraction::new(Decimal::ONE - reduced)
+            .map_err(|_| Self::invalid("the shares add up to more than 100%".into()))
+    }
+
+    fn invalid(reason: String) -> CalcError {
+        CalcError::InvalidSetting {
+            field: "reduced_sales",
+            reason,
+        }
+    }
+}
+
+/// What to do with CBS and IBS credits above what the hybrid regime owes in the period. The law
+/// lets the company offset them later or ask for a refund, which takes 30 to 180 days
+/// (LC 214/2025, art. 39).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditBalance {
+    /// Counts in full, as money the company gets.
+    #[default]
+    CountAsGain,
+    /// Left out of the hybrid result: the tax owed stops at zero.
+    Ignore,
+}
+
 /// Every setting with its final value, as used by a calculation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -107,6 +165,8 @@ pub struct Settings {
     /// RBT12 from which the accountant wants to be warned that the revenue sublimit is near.
     /// The sublimit itself is law and comes from the rules.
     pub sublimit_alert_from: Money,
+    pub reduced_sales: ReducedSales,
+    pub credit_balance: CreditBalance,
 }
 
 /// R$ 3 million, the accountant's answer for companies close to the R$ 3.6 million sublimit.
@@ -122,6 +182,8 @@ impl Default for Settings {
             minimum_annual_gain: Money::ZERO,
             minimum_sales_coverage: Fraction::percent(70),
             sublimit_alert_from: Money::new(DEFAULT_SUBLIMIT_ALERT),
+            reduced_sales: ReducedSales::default(),
+            credit_balance: CreditBalance::default(),
         }
     }
 }
@@ -144,6 +206,10 @@ pub struct SettingsOverride {
     pub minimum_sales_coverage: Option<Fraction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sublimit_alert_from: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reduced_sales: Option<ReducedSales>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit_balance: Option<CreditBalance>,
 }
 
 impl SettingsOverride {
@@ -167,6 +233,8 @@ impl SettingsOverride {
             newer.minimum_sales_coverage,
         );
         replace(&mut self.sublimit_alert_from, newer.sublimit_alert_from);
+        replace(&mut self.reduced_sales, newer.reduced_sales);
+        replace(&mut self.credit_balance, newer.credit_balance);
     }
 
     /// Checks what the types alone cannot guarantee.
@@ -184,6 +252,9 @@ impl SettingsOverride {
         }
         if let Some(amount) = self.sublimit_alert_from {
             amount.ensure_non_negative("sublimit_alert_from")?;
+        }
+        if let Some(reduced) = &self.reduced_sales {
+            reduced.full_rate_share()?;
         }
         Ok(())
     }
@@ -207,6 +278,8 @@ pub struct SettingSources {
     pub minimum_annual_gain: SettingSource,
     pub minimum_sales_coverage: SettingSource,
     pub sublimit_alert_from: SettingSource,
+    pub reduced_sales: SettingSource,
+    pub credit_balance: SettingSource,
 }
 
 /// The settings a company ends up with, and where each one came from.
@@ -262,6 +335,16 @@ impl ResolvedSettings {
             &office.sublimit_alert_from,
             system.sublimit_alert_from,
         );
+        let (reduced_sales, reduced_sales_source) = pick(
+            &company.reduced_sales,
+            &office.reduced_sales,
+            system.reduced_sales,
+        );
+        let (credit_balance, credit_balance_source) = pick(
+            &company.credit_balance,
+            &office.credit_balance,
+            system.credit_balance,
+        );
         ResolvedSettings {
             values: Settings {
                 hybrid_base,
@@ -271,6 +354,8 @@ impl ResolvedSettings {
                 minimum_annual_gain,
                 minimum_sales_coverage,
                 sublimit_alert_from,
+                reduced_sales,
+                credit_balance,
             },
             sources: SettingSources {
                 hybrid_base: hybrid_base_source,
@@ -280,6 +365,8 @@ impl ResolvedSettings {
                 minimum_annual_gain: minimum_annual_gain_source,
                 minimum_sales_coverage: minimum_sales_coverage_source,
                 sublimit_alert_from: sublimit_alert_from_source,
+                reduced_sales: reduced_sales_source,
+                credit_balance: credit_balance_source,
             },
         }
     }

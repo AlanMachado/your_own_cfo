@@ -1,6 +1,8 @@
 //! Legal rule sets: CBS and IBS rates and Simples Nacional brackets, with validity dates.
 //! Rows are plain decimals here; the worker turns them into `engine::Rules`.
 
+use std::collections::BTreeMap;
+
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,9 @@ pub struct RuleSet {
     /// Revenue above which ICMS, ISS and IBS leave the DAS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revenue_sublimit: Option<Decimal>,
+    /// Part of the CBS and IBS rates that each kind of reduction takes away (`0.6` = 60% less).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rate_reductions: BTreeMap<String, Decimal>,
     /// CBS and IBS were only shown on invoices, not collected, as in 2026. Such a set has
     /// no brackets: it is used to read old invoices, never to compare regimes.
     #[serde(default)]
@@ -179,6 +184,22 @@ pub async fn save_rule_set(
             cap.map(|c| c.iss_rate),
             cap.map(|c| c.cbs_share),
             cap.map(|c| c.ibs_share)
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query!(
+        "DELETE FROM rate_reduction WHERE rule_set_version = $1",
+        set.version
+    )
+    .execute(&mut *tx)
+    .await?;
+    for (kind, reduction) in &set.rate_reductions {
+        sqlx::query!(
+            "INSERT INTO rate_reduction (rule_set_version, kind, reduction) VALUES ($1, $2, $3)",
+            set.version,
+            kind,
+            reduction
         )
         .execute(&mut *tx)
         .await?;
@@ -336,6 +357,15 @@ async fn read(conn: &mut PgConnection, version: &str) -> Result<Option<RuleSet>,
         },
     })
     .collect();
+    let rate_reductions = sqlx::query!(
+        "SELECT kind, reduction FROM rate_reduction WHERE rule_set_version = $1",
+        version
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| (r.kind, r.reduction))
+    .collect();
     Ok(Some(RuleSet {
         version: h.version,
         effective_from: h.effective_from,
@@ -347,6 +377,7 @@ async fn read(conn: &mut PgConnection, version: &str) -> Result<Option<RuleSet>,
         validated_by: h.validated_by,
         validated_on: h.validated_on,
         revenue_sublimit: h.revenue_sublimit,
+        rate_reductions,
         test_rates: h.test_rates,
         brackets,
     }))

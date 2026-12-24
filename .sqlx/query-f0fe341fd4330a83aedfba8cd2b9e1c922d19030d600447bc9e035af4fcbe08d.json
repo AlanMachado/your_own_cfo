@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind, reduction FROM rate_reduction WHERE rule_set_version = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rate_reduction",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "reduction",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "rate_reduction",
+            "name": "reduction"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f0fe341fd4330a83aedfba8cd2b9e1c922d19030d600447bc9e035af4fcbe08d"
+}

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rate_reduction (rule_set_version, kind, reduction) VALUES ($1, $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Numeric"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b5ca86a59cf25ee6a4ea0eb824bd8a24ebb3b2208f78cbbd89af67385565db2"
+}

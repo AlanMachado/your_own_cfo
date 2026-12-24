@@ -1,7 +1,9 @@
 //! The 2027 rules file (`rules/2027.1.json`) against properties the published tables have.
 
 use db::rules::RuleSet;
-use engine::{Annex, Fraction, Money, Rules, SimplesBracket, TaxRate, effective_rate};
+use engine::{
+    Annex, Fraction, Money, RateReduction, Rules, SimplesBracket, TaxRate, effective_rate,
+};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use worker::tasks::comparison::to_engine_rules;
@@ -50,6 +52,14 @@ fn five_annexes_with_six_brackets_not_validated_by_the_file() {
             ]
         );
     }
+}
+
+/// CBS and IBS together: 10.5% less 30%, less 60% and nothing.
+#[test]
+fn every_reduction_has_its_rate() {
+    let rules = rules();
+    let rates = RateReduction::ALL.map(|r| rules.reduced_rate(r).expect("in the file").value());
+    assert_eq!(rates, [dec!(0.0735), dec!(0.042), dec!(0)]);
 }
 
 /// A wrong nominal rate or deduction would make the tax jump between two brackets.

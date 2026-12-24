@@ -21,13 +21,14 @@ pub use aggregation::{
 pub use calendar::YearMonth;
 pub use comparison::{
     Comparison, ComparisonInput, ComparisonWarning, Confidence, ConfidenceReason, PeriodLength,
-    Rbt12Source, RecommendationReason, RegimeResult, Scenario, SimplesRegime, compare,
+    Rbt12Source, RecommendationReason, RegimeResult, SalesAtRate, Scenario, SensitivityPoint,
+    SimplesRegime, compare,
 };
 pub use error::CalcError;
-pub use rules::{Annex, Apportionment, CbsIbsRates, IssCap, Rules, SimplesBracket};
+pub use rules::{Annex, Apportionment, CbsIbsRates, IssCap, RateReduction, Rules, SimplesBracket};
 pub use settings::{
-    HybridBase, ResolvedSettings, SaleCfop, SaleCfops, SettingSource, SettingSources, Settings,
-    SettingsOverride, TestPeriodCredit,
+    CreditBalance, HybridBase, ReducedSales, ResolvedSettings, SaleCfop, SaleCfops, SettingSource,
+    SettingSources, Settings, SettingsOverride, TestPeriodCredit,
 };
 pub use simples::{EffectiveRate, effective_rate};
 pub use trace::CalcStep;

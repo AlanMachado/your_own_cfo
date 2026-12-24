@@ -5,7 +5,8 @@
   "cbs_rate": "0.104",
   "ibs_rate": "0.001",
   "revenue_sublimit": "3600000.00",
-  "legal_source": "Anexos I a V, 2027 e 2028: Resolução CGSN 196/2026. CBS de 10,4% e IBS de 0,1%: Resolução do Senado 61/2026 e LC 214/2025, arts. 344 e 347. Sublimite de R$ 3.600.000,00: Resolução CGSN 140/2018, art. 9º, com a redação da Resolução CGSN 190/2026. Início em 01/03/2027: ADIs 8053 e 8071 do STF, pendentes de referendo.",
+  "rate_reductions": {"regulated_professions": "0.30", "essential_items": "0.60", "zero_rated": "1"},
+  "legal_source": "Anexos I a V, 2027 e 2028: Resolução CGSN 196/2026. CBS de 10,4% e IBS de 0,1%: Resolução do Senado 61/2026 e LC 214/2025, arts. 344 e 347. Reduções de 30%, de 60% e alíquota zero: LC 214/2025, arts. 125, 127, 128 e 143. Sublimite de R$ 3.600.000,00: Resolução CGSN 140/2018, art. 9º, com a redação da Resolução CGSN 190/2026. Início em 01/03/2027: ADIs 8053 e 8071 do STF, pendentes de referendo.",
   "brackets": [
     {"annex": "I", "number": 1, "rbt12_limit": "180000.00", "nominal_rate": "0.04", "deduction": "0.00", "cbs_share": "0.1533", "ibs_share": "0.0017", "icms_iss_share": "0.34"},
     {"annex": "I", "number": 2, "rbt12_limit": "360000.00", "nominal_rate": "0.073", "deduction": "5940.00", "cbs_share": "0.1533", "ibs_share": "0.0017", "icms_iss_share": "0.34"},

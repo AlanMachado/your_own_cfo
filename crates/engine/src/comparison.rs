@@ -8,6 +8,11 @@
 //! The result for the actual sales mix is linear in the B2B share `s`, because purchases
 //! enter in full in both scenarios:
 //! `result(s) = s × result_B2B + (1 − s) × result_consumer`.
+//! The exception is a credit balance the accountant chose to ignore, which depends on the CBS
+//! and IBS of all the sales together; see `HybridMix`.
+//!
+//! Exports are not part of the comparison: they pay no CBS or IBS in either regime, so they do
+//! not change the difference between them.
 
 use std::num::NonZeroU32;
 
@@ -16,8 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::calendar::YearMonth;
 use crate::error::CalcError;
-use crate::rules::{Annex, Rules};
-use crate::settings::{HybridBase, Settings};
+use crate::rules::{Annex, RateReduction, Rules};
+use crate::settings::{CreditBalance, HybridBase, ReducedSales, Settings};
 use crate::simples::{EffectiveRate, effective_rate};
 use crate::trace::{CalcStep, Trace};
 use crate::values::{Fraction, Money, TaxRate};
@@ -91,6 +96,10 @@ pub enum ComparisonWarning {
     /// The RBT12 reached the amount chosen by the accountant. If the company passes the revenue
     /// sublimit, ICMS, ISS and IBS leave the DAS and this comparison no longer applies.
     NearSublimit,
+    /// Under the hybrid regime, the period's credits are larger than the CBS and IBS owed.
+    CreditBalance,
+    /// The company exports. Those sales are left out of the comparison.
+    ExportSales,
 }
 
 /// Where the RBT12 came from.
@@ -163,6 +172,9 @@ pub struct ComparisonInput {
     /// Sales to companies paying IBS and CBS in the DAS: they take no credit,
     /// so they count as final consumers.
     pub sales_to_simples: Money,
+    /// Sales abroad, net of returns. Not in any of the amounts above.
+    #[serde(default)]
+    pub export_sales: Money,
     /// Purchases from standard-regime suppliers, excluding the taxes shown on the invoice.
     pub purchases_with_credit: Money,
     /// CBS and IBS shown on those purchases (credit under the hybrid regime).
@@ -182,11 +194,13 @@ pub struct RegimeResult {
     /// Everything the company receives from the customer, including taxes shown on the invoice.
     pub received: Money,
     pub das: Money,
-    /// Negative when credits exceed debits (credit balance).
+    /// Negative when credits exceed debits (credit balance), whatever the accountant chose to
+    /// do with it.
     pub cbs_ibs_payable: Money,
     /// Credit the customer can take with the invoice.
     pub credit_passed_on: Money,
-    /// Received − DAS − CBS/IBS payable − purchases paid.
+    /// Received − DAS − CBS/IBS payable − purchases paid. An ignored credit balance counts as
+    /// zero payable.
     pub net_result: Money,
 }
 
@@ -199,12 +213,32 @@ pub enum RecommendationReason {
     GainBelowMinimum,
 }
 
+/// Part of the sales under the same CBS and IBS rate of the standard regime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SalesAtRate {
+    /// `None` for the full rate.
+    pub reduction: Option<RateReduction>,
+    pub share: Fraction,
+    /// CBS and IBS together.
+    pub rate: TaxRate,
+}
+
+/// What the comparison would say with another share of sales to companies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SensitivityPoint {
+    pub b2b_share: Fraction,
+    pub annual_gain: Money,
+    pub recommendation: SimplesRegime,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comparison {
     /// 2 regimes × 2 scenarios, calculated with the period's total sales.
     pub results: Vec<RegimeResult>,
     /// Bracket, effective rate and shares used (RN-02).
     pub effective_rate: EffectiveRate,
+    /// CBS and IBS rates of the sales under the hybrid regime, the full one first.
+    pub sales_rates: Vec<SalesAtRate>,
     /// `s`: sales to standard-regime companies ÷ total sales.
     pub b2b_share: Fraction,
     /// `s*`: above it the hybrid regime is better. `None` when the hybrid never pays off.
@@ -214,8 +248,13 @@ pub struct Comparison {
     pub hybrid_result: Money,
     /// `hybrid − pure` over a full year (RN-15). Negative when the pure regime earns more.
     pub annual_gain: Money,
+    /// Hybrid credits above the CBS and IBS owed with the actual sales mix; zero without any.
+    pub credit_balance: Money,
     pub recommendation: SimplesRegime,
     pub recommendation_reason: RecommendationReason,
+    /// The same comparison with 10 points less and 10 points more of sales to companies, never
+    /// below 0% or above 100% (RF-05).
+    pub sensitivity: Vec<SensitivityPoint>,
     pub confidence: Confidence,
     /// Everything that lowers the confidence; empty when it is high.
     pub confidence_reasons: Vec<ConfidenceReason>,
@@ -237,6 +276,142 @@ impl Comparison {
     }
 }
 
+/// The rates that apply to the sales, from the shares the accountant informed.
+fn sales_rates(reduced: &ReducedSales, rules: &Rules) -> Result<Vec<SalesAtRate>, CalcError> {
+    let mut parts = vec![SalesAtRate {
+        reduction: None,
+        share: reduced.full_rate_share()?,
+        rate: rules.total_rate()?,
+    }];
+    for (reduction, share) in reduced.iter() {
+        parts.push(SalesAtRate {
+            reduction: Some(reduction),
+            share,
+            rate: rules.reduced_rate(reduction)?,
+        });
+    }
+    parts.retain(|part| part.share > Fraction::ZERO);
+    Ok(parts)
+}
+
+/// CBS and IBS charged on top of a part of the sales, and how to show the rate.
+struct OnTop {
+    share: Fraction,
+    /// Over the whole operation, so it is smaller than the legal rate when ICMS and ISS leave
+    /// the base (RN-14).
+    rate: TaxRate,
+    text: String,
+}
+
+/// Total price without the CBS and IBS in it: `price ÷ (1 + rate)`, part by part.
+fn without_tax(price: Money, parts: &[OnTop]) -> (Money, String) {
+    let text = match parts {
+        [only] => format!("{price} ÷ (1 + {})", only.text),
+        _ => join(parts, |p| {
+            format!("{price} × {} ÷ (1 + {})", p.share, p.text)
+        }),
+    };
+    let base: Money = parts
+        .iter()
+        .map(|p| (price * p.share).excluding_tax_on_top(p.rate))
+        .sum();
+    (base.rounded(), text)
+}
+
+/// CBS and IBS over a base, part by part.
+fn tax_on(base: Money, parts: &[OnTop]) -> (Money, String) {
+    let text = match parts {
+        [only] => format!("{base} × {}", only.text),
+        _ => format!(
+            "{base} × ({})",
+            join(parts, |p| format!("{} × {}", p.share, p.text))
+        ),
+    };
+    let tax: Money = parts.iter().map(|p| base * p.share * p.rate).sum();
+    (tax.rounded(), text)
+}
+
+fn join(parts: &[OnTop], show: impl Fn(&OnTop) -> String) -> String {
+    parts.iter().map(show).collect::<Vec<_>>().join(" + ")
+}
+
+/// The hybrid result for any share of sales to companies.
+struct HybridMix {
+    consumer: RegimeResult,
+    company: RegimeResult,
+    purchases_paid: Money,
+    policy: CreditBalance,
+}
+
+impl HybridMix {
+    fn mixed(&self, s: Fraction, value: impl Fn(&RegimeResult) -> Money) -> Money {
+        value(&self.company) * s + value(&self.consumer) * s.complement()
+    }
+
+    /// CBS and IBS of all the sales together; negative when there is a credit balance.
+    fn payable(&self, s: Fraction) -> Money {
+        self.mixed(s, |r| r.cbs_ibs_payable)
+    }
+
+    fn before_cbs_ibs(&self, r: &RegimeResult) -> Money {
+        r.received - r.das - self.purchases_paid
+    }
+
+    /// Ignoring the credit balance of each scenario and then mixing them would be wrong: the
+    /// credits left from the sales to consumers pay the tax on the sales to companies.
+    fn result(&self, s: Fraction) -> Money {
+        match self.policy {
+            CreditBalance::CountAsGain => self.mixed(s, |r| r.net_result),
+            CreditBalance::Ignore => {
+                self.mixed(s, |r| self.before_cbs_ibs(r)) - due(self.payable(s), self.policy)
+            }
+        }
+    }
+
+    fn result_formula(&self, s: Fraction) -> String {
+        let mix = |company: Money, consumer: Money| {
+            format!("{s} × {company} + {} × {consumer}", s.complement())
+        };
+        match self.policy {
+            CreditBalance::CountAsGain => mix(self.company.net_result, self.consumer.net_result),
+            CreditBalance::Ignore => format!(
+                "{} − {}",
+                mix(
+                    self.before_cbs_ibs(&self.company),
+                    self.before_cbs_ibs(&self.consumer)
+                ),
+                due(self.payable(s), self.policy)
+            ),
+        }
+    }
+}
+
+/// What leaves the company for a CBS and IBS balance; negative when it comes in.
+fn due(payable: Money, policy: CreditBalance) -> Money {
+    match policy {
+        CreditBalance::CountAsGain => payable,
+        CreditBalance::Ignore => payable.max(Money::ZERO),
+    }
+}
+
+/// RN-15: the gain has to pay for the extra work of the hybrid regime.
+fn recommend(
+    gain: Money,
+    annual_gain: Money,
+    minimum: Money,
+) -> (SimplesRegime, RecommendationReason) {
+    if gain <= Money::ZERO {
+        (
+            SimplesRegime::Pure,
+            RecommendationReason::PureEarnsAtLeastAsMuch,
+        )
+    } else if annual_gain < minimum {
+        (SimplesRegime::Pure, RecommendationReason::GainBelowMinimum)
+    } else {
+        (SimplesRegime::Hybrid, RecommendationReason::HybridEarnsMore)
+    }
+}
+
 pub fn compare(
     input: &ComparisonInput,
     rules: &Rules,
@@ -247,6 +422,7 @@ pub fn compare(
         (input.sales_to_individuals, "sales_to_individuals"),
         (input.sales_to_standard_regime, "sales_to_standard_regime"),
         (input.sales_to_simples, "sales_to_simples"),
+        (input.export_sales, "export_sales"),
         (input.purchases_with_credit, "purchases_with_credit"),
         (input.cbs_ibs_credits, "cbs_ibs_credits"),
         (input.purchases_without_credit, "purchases_without_credit"),
@@ -265,7 +441,7 @@ pub fn compare(
     let rate = eff.rate;
     record_effective_rate(input, rules, &eff, &mut t)?;
     let p = eff.apportionment.cbs_ibs()?;
-    let total_rate = rules.total_rate()?;
+    let sales_rates = sales_rates(&settings.reduced_sales, rules)?;
     // Part of the operation that CBS and IBS apply to under the hybrid regime (RN-14).
     let taxed_share = match settings.hybrid_base {
         HybridBase::FullAmount => None,
@@ -283,11 +459,20 @@ pub fn compare(
             ))
         }
     };
-    // The rate CBS and IBS represent over the whole operation, and how to show it.
-    let (on_top_rate, on_top_text) = match &taxed_share {
-        None => (total_rate, total_rate.to_string()),
-        Some((share, text)) => (total_rate * *share, format!("{total_rate} × {text}")),
-    };
+    let on_top: Vec<OnTop> = sales_rates
+        .iter()
+        .map(|part| {
+            let (rate, text) = match &taxed_share {
+                None => (part.rate, part.rate.to_string()),
+                Some((share, text)) => (part.rate * *share, format!("{} × {text}", part.rate)),
+            };
+            OnTop {
+                share: part.share,
+                rate,
+                text,
+            }
+        })
+        .collect();
     let purchases_paid =
         input.purchases_with_credit + input.cbs_ibs_credits + input.purchases_without_credit;
 
@@ -327,11 +512,12 @@ pub fn compare(
     };
 
     // RN-07 + RN-08: hybrid selling to final consumers, same total price.
-    let base_fc = t.record(
+    let (base_fc, formula) = without_tax(sales, &on_top);
+    t.record(
         "RN-08",
         "Híbrido, consumidor final: base mantendo o preço total",
-        format!("{sales} ÷ (1 + {on_top_text})"),
-        sales.excluding_tax_on_top(on_top_rate).rounded(),
+        formula,
+        base_fc,
     );
     let tax_fc = sales - base_fc;
     let das_fc = t.record(
@@ -346,6 +532,7 @@ pub fn compare(
         format!("{tax_fc} − {}", input.cbs_ibs_credits),
         tax_fc - input.cbs_ibs_credits,
     );
+    let due_fc = due(payable_fc, settings.credit_balance);
     let hybrid_fc = RegimeResult {
         regime: SimplesRegime::Hybrid,
         scenario: Scenario::FinalConsumer,
@@ -357,8 +544,8 @@ pub fn compare(
         net_result: t.record(
             "RN-08",
             "Híbrido, consumidor final: resultado",
-            format!("{sales} − {das_fc} − {payable_fc} − {purchases_paid}"),
-            sales - das_fc - payable_fc - purchases_paid,
+            format!("{sales} − {das_fc} − {due_fc} − {purchases_paid}"),
+            sales - das_fc - due_fc - purchases_paid,
         ),
     };
 
@@ -369,11 +556,12 @@ pub fn compare(
         format!("{sales} − {credit_pure}"),
         sales - credit_pure,
     );
-    let tax_b2b = t.record(
+    let (tax_b2b, formula) = tax_on(base_b2b, &on_top);
+    t.record(
         "RN-07",
         "Híbrido, B2B: CBS e IBS destacados (crédito do cliente)",
-        format!("{base_b2b} × {on_top_text}"),
-        (base_b2b * on_top_rate).rounded(),
+        formula,
+        tax_b2b,
     );
     let received_b2b = base_b2b + tax_b2b;
     let das_b2b = t.record(
@@ -388,6 +576,7 @@ pub fn compare(
         format!("{tax_b2b} − {}", input.cbs_ibs_credits),
         tax_b2b - input.cbs_ibs_credits,
     );
+    let due_b2b = due(payable_b2b, settings.credit_balance);
     let hybrid_b2b = RegimeResult {
         regime: SimplesRegime::Hybrid,
         scenario: Scenario::B2bStandardRegime,
@@ -399,9 +588,16 @@ pub fn compare(
         net_result: t.record(
             "RN-08",
             "Híbrido, B2B: resultado",
-            format!("{received_b2b} − {das_b2b} − {payable_b2b} − {purchases_paid}"),
-            received_b2b - das_b2b - payable_b2b - purchases_paid,
+            format!("{received_b2b} − {das_b2b} − {due_b2b} − {purchases_paid}"),
+            received_b2b - das_b2b - due_b2b - purchases_paid,
         ),
+    };
+
+    let mix = HybridMix {
+        consumer: hybrid_fc,
+        company: hybrid_b2b,
+        purchases_paid,
+        policy: settings.credit_balance,
     };
 
     // RN-09: break-even point.
@@ -414,20 +610,28 @@ pub fn compare(
         .sales_to_standard_regime
         .fraction_of(sales)
         .unwrap_or(Fraction::ZERO);
+    let payable = mix.payable(b2b_share).rounded();
+    let credit_balance = if payable.is_negative() {
+        t.record(
+            "RN-07",
+            "CBS e IBS a pagar com a fatia B2B real (negativo: saldo credor)",
+            format!(
+                "{b2b_share} × {payable_b2b} + {} × {payable_fc}",
+                b2b_share.complement()
+            ),
+            payable,
+        );
+        -payable
+    } else {
+        Money::ZERO
+    };
     let hybrid_result = t.record(
         "RN-08",
         "Resultado do híbrido com a fatia B2B real",
-        format!(
-            "{b2b_share} × {} + {} × {}",
-            hybrid_b2b.net_result,
-            b2b_share.complement(),
-            hybrid_fc.net_result
-        ),
-        (hybrid_b2b.net_result * b2b_share + hybrid_fc.net_result * b2b_share.complement())
-            .rounded(),
+        mix.result_formula(b2b_share),
+        mix.result(b2b_share).rounded(),
     );
 
-    // RN-15: the gain has to pay for the extra work of the hybrid regime.
     let gain = hybrid_result - pure_total;
     let annual_gain = t.record(
         "RN-15",
@@ -435,16 +639,21 @@ pub fn compare(
         input.period.formula(gain),
         input.period.annualize(gain).rounded(),
     );
-    let (recommendation, recommendation_reason) = if gain <= Money::ZERO {
-        (
-            SimplesRegime::Pure,
-            RecommendationReason::PureEarnsAtLeastAsMuch,
-        )
-    } else if annual_gain < settings.minimum_annual_gain {
-        (SimplesRegime::Pure, RecommendationReason::GainBelowMinimum)
-    } else {
-        (SimplesRegime::Hybrid, RecommendationReason::HybridEarnsMore)
-    };
+    let (recommendation, recommendation_reason) =
+        recommend(gain, annual_gain, settings.minimum_annual_gain);
+
+    let sensitivity = neighbours(b2b_share)?
+        .into_iter()
+        .map(|s| {
+            let gain = mix.result(s).rounded() - pure_total;
+            let annual_gain = input.period.annualize(gain).rounded();
+            SensitivityPoint {
+                b2b_share: s,
+                annual_gain,
+                recommendation: recommend(gain, annual_gain, settings.minimum_annual_gain).0,
+            }
+        })
+        .collect();
 
     let mut confidence_reasons = confidence_reasons(input, b2b_share, break_even);
     if sales_are_missing(input, sales, settings.minimum_sales_coverage, &mut t) {
@@ -459,16 +668,19 @@ pub fn compare(
             hybrid_b2b,
         ],
         effective_rate: eff,
+        sales_rates,
         b2b_share,
         break_even,
         pure_result: pure_total,
         hybrid_result,
         annual_gain,
+        credit_balance,
         recommendation,
         recommendation_reason,
+        sensitivity,
         confidence: confidence(&confidence_reasons),
         confidence_reasons,
-        warnings: warnings(input, rules, settings),
+        warnings: warnings(input, rules, settings, credit_balance),
         trace: t.into_steps(),
     })
 }
@@ -523,6 +735,10 @@ fn record_effective_rate(
 }
 
 /// RN-09: `s* = consumer_loss ÷ (b2b_gain + consumer_loss)`.
+///
+/// It also holds when the credit balance is ignored, although that bends the result. A balance
+/// left after selling only to consumers means the hybrid regime owes no CBS or IBS and pays a
+/// smaller DAS, so it already earns more there; without that balance the line is straight.
 fn break_even(consumer_loss: Money, b2b_gain: Money) -> Result<Option<Fraction>, CalcError> {
     if b2b_gain.value() <= Decimal::ZERO {
         // The hybrid regime gains nothing even selling only to companies: it never pays off.
@@ -533,6 +749,14 @@ fn break_even(consumer_loss: Money, b2b_gain: Money) -> Result<Option<Fraction>,
         return Ok(Some(Fraction::ZERO));
     }
     Fraction::new(consumer_loss.value() / (b2b_gain.value() + consumer_loss.value())).map(Some)
+}
+
+/// `s` 10 points below and above, within 0% and 100%. A point that does not move is left out.
+fn neighbours(s: Fraction) -> Result<Vec<Fraction>, CalcError> {
+    let step = Decimal::new(10, 2);
+    let lower = Fraction::new((s.value() - step).max(Decimal::ZERO))?;
+    let upper = Fraction::new((s.value() + step).min(Decimal::ONE))?;
+    Ok([lower, upper].into_iter().filter(|p| *p != s).collect())
 }
 
 /// RN-10, from the quality of the data and the distance to the break-even point.
@@ -594,12 +818,26 @@ fn sales_are_missing(
     yearly_sales < expected
 }
 
-/// RN-02: an RBT12 above the sublimit never gets here; close to it, the accountant is warned.
-fn warnings(input: &ComparisonInput, rules: &Rules, settings: &Settings) -> Vec<ComparisonWarning> {
-    let near = rules.revenue_sublimit.is_some() && input.rbt12 >= settings.sublimit_alert_from;
-    near.then_some(ComparisonWarning::NearSublimit)
-        .into_iter()
-        .collect()
+fn warnings(
+    input: &ComparisonInput,
+    rules: &Rules,
+    settings: &Settings,
+    credit_balance: Money,
+) -> Vec<ComparisonWarning> {
+    // RN-02: an RBT12 above the sublimit never gets here; close to it, the accountant is warned.
+    let near_sublimit =
+        rules.revenue_sublimit.is_some() && input.rbt12 >= settings.sublimit_alert_from;
+    [
+        (near_sublimit, ComparisonWarning::NearSublimit),
+        (!credit_balance.is_zero(), ComparisonWarning::CreditBalance),
+        (
+            !input.export_sales.is_zero(),
+            ComparisonWarning::ExportSales,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(applies, warning)| applies.then_some(warning))
+    .collect()
 }
 
 fn confidence(reasons: &[ConfidenceReason]) -> Confidence {

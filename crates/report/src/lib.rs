@@ -15,7 +15,7 @@ use thiserror::Error;
 
 /// Part of the file name of every report. Raise it when the template or its texts change, so
 /// that a new layout never overwrites a report already delivered.
-pub const TEMPLATE_VERSION: u32 = 2;
+pub const TEMPLATE_VERSION: u32 = 3;
 
 #[derive(Debug, Error)]
 pub enum ReportError {
