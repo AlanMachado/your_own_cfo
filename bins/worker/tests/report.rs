@@ -46,7 +46,7 @@ async fn job_stores_a_report_that_never_changes() {
         .expect("renders again");
     assert_eq!(
         again.key,
-        format!("reports/{}/{calculation}-d0-v3.pdf", company.id)
+        format!("reports/{}/{calculation}-d0-v4.pdf", company.id)
     );
     let stored = env.store.get(&again.key).await.expect("stored by the job");
     assert!(stored.starts_with(b"%PDF-"));
@@ -76,18 +76,18 @@ async fn a_decision_gets_its_own_file() {
     assert!(
         key(first)
             .await
-            .ends_with(&format!("-d{over_first}-v3.pdf"))
+            .ends_with(&format!("-d{over_first}-v4.pdf"))
     );
     // The decision was not about the second calculation.
-    assert!(key(second).await.ends_with("-d0-v3.pdf"));
+    assert!(key(second).await.ends_with("-d0-v4.pdf"));
 
     // A decision over the second one replaces it for the semester.
     let over_second = decide(second, SimplesRegime::Hybrid).await;
-    assert!(key(first).await.ends_with("-d0-v3.pdf"));
+    assert!(key(first).await.ends_with("-d0-v4.pdf"));
     assert!(
         key(second)
             .await
-            .ends_with(&format!("-d{over_second}-v3.pdf"))
+            .ends_with(&format!("-d{over_second}-v4.pdf"))
     );
 }
 

@@ -14,9 +14,11 @@ use storage::BlobStore;
 use tracing::info;
 use uuid::Uuid;
 
-use super::comparison::{BRASILIA_OFFSET_SECONDS, StoredInput, semester_of};
+use super::comparison::{StoredInput, semester_of};
 use crate::decision::{self, Decision};
 
+/// Brazil has had no daylight saving time since 2019.
+const BRASILIA_OFFSET_SECONDS: i32 = -3 * 3600;
 /// How long a download link works.
 pub const LINK_TTL: Duration = Duration::from_secs(24 * 3600);
 

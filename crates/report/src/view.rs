@@ -551,12 +551,20 @@ fn assumptions(r: &ComparisonReport<'_>) -> Vec<[String; 2]> {
             ),
         ]);
     }
-    if s.standard_suppliers_without_tax_count > 0 {
+    let without_tax: Vec<_> = [
+        (s.standard_suppliers_without_tax_count, "do regime regular"),
+        (s.simples_suppliers_without_tax_count, "do Simples"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, supplier)| format!("{} de fornecedor {supplier}", count(n, "compra", "compras")))
+    .collect();
+    if !without_tax.is_empty() {
         rows.push([
             "Compras sem destaque".to_owned(),
             format!(
-                "{} de fornecedor do regime regular sem CBS e IBS na nota, contadas sem crédito.",
-                count(s.standard_suppliers_without_tax_count, "compra", "compras")
+                "{} sem CBS e IBS na nota, contadas sem crédito.",
+                and_list(without_tax)
             ),
         ]);
     }

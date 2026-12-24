@@ -1,11 +1,12 @@
-//! Parsing of imported fiscal documents: NF-e (model 55), NFC-e (model 65),
-//! cancellation events and, soon, the national NFS-e.
+//! Parsing of imported fiscal documents: NF-e (model 55), NFC-e (model 65), the national NFS-e
+//! (service invoice) and their cancellation events.
 //!
 //! The file type is recognized by the XML root element, never by the file name.
 //! The path of each field is in the "Formatos de importação" section of the technical analysis.
 
 pub mod access_key;
 pub mod error;
+mod nfse;
 mod xml_index;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
@@ -23,6 +24,13 @@ const CANCELLATION_EVENT: &str = "110111";
 const EVENT_REGISTERED: [&str; 2] = ["135", "155"];
 /// NF-e status "authorized for use".
 const AUTHORIZED: &str = "100";
+/// `tpAmb` of documents issued only to test a system. They have no fiscal value.
+const TEST_ENVIRONMENT: &str = "2";
+
+/// `ibs_cbs_regime` of a Simples company under the standard regime of IBS and CBS.
+const REGIME_HYBRID: u8 = 1;
+/// One of the `ibs_cbs_regime` codes (2 to 4) of a company waiting for its Simples option.
+const REGIME_PENDING_OPTION: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentType {
@@ -69,7 +77,12 @@ pub struct FiscalDocument {
     pub doc_type: DocumentType,
     pub access_key: String,
     pub issued_at: DateTime<FixedOffset>,
-    pub issuer_cnpj: String,
+    /// Day the operation counts for taxes ("competência"). On an NFS-e it is `dCompet`, often in
+    /// the month before the issue; on the others, the issue date.
+    pub accrual_date: NaiveDate,
+    /// Who sold: the issuer, or the service provider on an NFS-e, even when the customer issued
+    /// it. `None` when the provider is an individual or a company abroad.
+    pub issuer_cnpj: Option<String>,
     pub operation: OperationType,
     pub purpose: Purpose,
     /// NF-e tax regime code (CRT): 1 = Simples Nacional, 2 = Simples above the state
@@ -78,9 +91,10 @@ pub struct FiscalDocument {
     /// `tpRegimeIBSCBS`: 1 = Simples company paying IBS and CBS under the standard regime
     /// ("híbrido"); 2 to 4 = CRT 3 with a pending Simples option. Absent otherwise.
     pub ibs_cbs_regime: Option<u8>,
-    /// Absent on an NFC-e for an unidentified consumer.
+    /// Absent on an NFC-e for an unidentified consumer, and when the customer is abroad.
     pub recipient: Option<TaxId>,
     /// `vNF`. It does not include the CBS and IBS charged on top (NT 2025.002, rule W16-10).
+    /// On an NFS-e, the same as `revenue`: taxes withheld by the customer are part of the price.
     pub total: Money,
     /// Gross revenue of the operation: products + services + freight + insurance + other
     /// charges − discounts. Unlike `total`, leaves out ICMS-ST and IPI.
@@ -97,8 +111,12 @@ pub struct FiscalDocument {
     /// CBS and IBS a Simples issuer pays inside the DAS (`gTribSN`).
     pub simples_cbs: Money,
     pub simples_ibs: Money,
-    /// `revenue` split by the CFOP of the items.
+    /// `revenue` split by the CFOP of the items. Empty on an NFS-e, which has no CFOP.
     pub revenue_by_cfop: BTreeMap<String, Money>,
+    /// Service exported (`tribISSQN` = 3). Goods sold abroad show it in the CFOP instead.
+    pub exported_service: bool,
+    /// Access key of the NFS-e that this one takes the place of. The old one is cancelled.
+    pub replaces: Option<String>,
     pub installments: Vec<Installment>,
 }
 
@@ -125,7 +143,7 @@ pub enum Direction {
 /// The issuer may document goods coming in (`tpNF` = 0), such as a consumer's return, so
 /// being the issuer does not make the invoice an outbound one.
 pub fn direction(doc: &FiscalDocument, company_cnpj: &str) -> Option<Direction> {
-    let is_issuer = doc.issuer_cnpj == company_cnpj;
+    let is_issuer = doc.issuer_cnpj.as_deref() == Some(company_cnpj);
     let is_recipient =
         matches!(&doc.recipient, Some(TaxId::Cnpj(cnpj)) if cnpj.as_str() == company_cnpj);
     match (is_issuer, is_recipient, doc.operation) {
@@ -146,9 +164,8 @@ pub fn parse(xml: &[u8]) -> Result<ParsedFile, ParseError> {
         Some("nfeProc") => parse_nfe(&idx).map(|d| ParsedFile::Document(Box::new(d))),
         Some("NFe") => Err(ParseError::NotAuthorized),
         Some("procEventoNFe") => parse_event(&idx),
-        Some("NFSe") => Err(ParseError::NotImplemented(
-            "national NFS-e: field paths must be checked against the official layout first",
-        )),
+        Some("NFSe") => nfse::parse_nfse(&idx).map(|d| ParsedFile::Document(Box::new(d))),
+        Some("evento") => nfse::parse_event(&idx).map(ParsedFile::Cancellation),
         Some(other) => Err(ParseError::UnsupportedType(other.to_owned())),
         None => Err(ParseError::InvalidXml("empty document".into())),
     }
@@ -160,6 +177,9 @@ fn parse_nfe(idx: &XmlIndex) -> Result<FiscalDocument, ParseError> {
 
     if idx.text("nfeProc/protNFe/infProt/cStat") != Some(AUTHORIZED) {
         return Err(ParseError::NotAuthorized);
+    }
+    if idx.text(&at("ide/tpAmb")) == Some(TEST_ENVIRONMENT) {
+        return Err(ParseError::TestDocument);
     }
 
     let access_key =
@@ -199,11 +219,13 @@ fn parse_nfe(idx: &XmlIndex) -> Result<FiscalDocument, ParseError> {
         + totals("ICMSTot/vOutro", "total/ICMSTot/vOutro")?
         - totals("ICMSTot/vDesc", "total/ICMSTot/vDesc")?;
 
+    let issued_at = datetime(required(idx, &at("ide/dhEmi"), "ide/dhEmi")?, "ide/dhEmi")?;
     Ok(FiscalDocument {
         doc_type,
         access_key,
-        issued_at: datetime(required(idx, &at("ide/dhEmi"), "ide/dhEmi")?, "ide/dhEmi")?,
-        issuer_cnpj: required(idx, &at("emit/CNPJ"), "emit/CNPJ")?.to_owned(),
+        issued_at,
+        accrual_date: issued_at.date_naive(),
+        issuer_cnpj: Some(required(idx, &at("emit/CNPJ"), "emit/CNPJ")?.to_owned()),
         operation,
         purpose,
         issuer_crt: optional_code(idx, &at("emit/CRT"), "emit/CRT")?,
@@ -225,6 +247,8 @@ fn parse_nfe(idx: &XmlIndex) -> Result<FiscalDocument, ParseError> {
         cbs_ibs_informed: idx.text(&at("total/IBSCBSTot/vBCIBSCBS")).is_some()
             || idx.text(&at("total/IBSCBSTot/gCBS/vCBS")).is_some(),
         revenue_by_cfop: revenue_by_cfop(idx.items())?,
+        exported_service: false,
+        replaces: None,
         installments: installments(idx, &at("cobr/dup"))?,
     })
 }
@@ -293,12 +317,7 @@ fn installments(idx: &XmlIndex, base: &str) -> Result<Vec<Installment>, ParseErr
         .map(|((number, due), amount)| {
             Ok(Installment {
                 number: number.clone(),
-                due_date: NaiveDate::parse_from_str(due, "%Y-%m-%d").map_err(|_| {
-                    ParseError::InvalidField {
-                        field: "cobr/dup/dVenc",
-                        value: due.clone(),
-                    }
-                })?,
+                due_date: date(due, "cobr/dup/dVenc")?,
                 amount: money(amount, "cobr/dup/vDup")?,
             })
         })
@@ -339,6 +358,10 @@ fn money(value: &str, field: &'static str) -> Result<Money, ParseError> {
             field,
             value: value.to_owned(),
         })
+}
+
+fn date(value: &str, field: &'static str) -> Result<NaiveDate, ParseError> {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| invalid(field, value))
 }
 
 fn datetime(value: &str, field: &'static str) -> Result<DateTime<FixedOffset>, ParseError> {

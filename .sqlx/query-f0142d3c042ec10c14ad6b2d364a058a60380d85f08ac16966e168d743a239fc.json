@@ -1,12 +1,12 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT min(issued_at) FROM fiscal_document WHERE company_id = $1 AND NOT cancelled",
+  "query": "SELECT min(accrual_date) FROM fiscal_document WHERE company_id = $1 AND NOT cancelled",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
         "name": "min",
-        "type_info": "Timestamptz",
+        "type_info": "Date",
         "origin": "Expression"
       }
     ],
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "d9b986850b497b186594c4104e2cefe2c9b2f6fb3623c4806b4ce4e5411de51a"
+  "hash": "f0142d3c042ec10c14ad6b2d364a058a60380d85f08ac16966e168d743a239fc"
 }

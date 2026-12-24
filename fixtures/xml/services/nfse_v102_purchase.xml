@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic NFS-e for tests, without signature. CNPJs, CPFs and amounts are fictitious.
+     Service bought from a standard-regime supplier. CBS and IBS over the price without the ISS. -->
+<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.02">
+  <infNFSe Id="NFS23044002255555555000190000000000007027030000100D70">
+    <xLocEmi>Fortaleza</xLocEmi>
+    <xLocPrestacao>Fortaleza</xLocPrestacao>
+    <nNFSe>70</nNFSe>
+    <xTribNac>Example service</xTribNac>
+    <verAplic>EXAMPLE_1.0</verAplic>
+    <ambGer>2</ambGer>
+    <tpEmis>1</tpEmis>
+    <cStat>100</cStat>
+    <dhProc>2027-03-08T15:00:00-03:00</dhProc>
+    <nDFSe>70</nDFSe>
+    <emit>
+      <CNPJ>55555555000190</CNPJ>
+      <xNome>Example Provider LTDA</xNome>
+      <enderNac>
+        <xLgr>Example Street</xLgr>
+        <nro>100</nro>
+        <xBairro>Centro</xBairro>
+        <cMun>2304400</cMun>
+        <UF>CE</UF>
+        <CEP>60000000</CEP>
+      </enderNac>
+    </emit>
+    <valores>
+      <vBC>1000.00</vBC>
+      <pAliqAplic>2.00</pAliqAplic>
+      <vISSQN>20.00</vISSQN>
+      <vLiq>1000.00</vLiq>
+    </valores>
+    <IBSCBS>
+      <totCIBS>
+        <vTotNF>1102.90</vTotNF>
+        <gIBS>
+          <vIBSTot>0.98</vIBSTot>
+          <gIBSUFTot>
+            <vIBSUF>0.49</vIBSUF>
+          </gIBSUFTot>
+          <gIBSMunTot>
+            <vIBSMun>0.49</vIBSMun>
+          </gIBSMunTot>
+        </gIBS>
+        <gCBS>
+          <vCBS>101.92</vCBS>
+        </gCBS>
+      </totCIBS>
+    </IBSCBS>
+    <DPS versao="1.02">
+      <infDPS Id="DPS230440025555555500019000001000000000000070">
+        <tpAmb>1</tpAmb>
+        <dhEmi>2027-03-08T15:00:00-03:00</dhEmi>
+        <verAplic>EXAMPLE_1.0</verAplic>
+        <serie>1</serie>
+        <nDPS>70</nDPS>
+        <dCompet>2027-03-08</dCompet>
+        <tpEmit>1</tpEmit>
+        <finNFSe>0</finNFSe>
+        <cLocEmi>2304400</cLocEmi>
+        <prest>
+          <CNPJ>55555555000190</CNPJ>
+          <regTrib>
+            <opSimpNac>1</opSimpNac>
+            <regEspTrib>0</regEspTrib>
+          </regTrib>
+        </prest>
+        <toma>
+          <CNPJ>23456789000100</CNPJ>
+          <xNome>Example Customer</xNome>
+        </toma>
+        <serv>
+          <locPrest>
+            <cLocPrestacao>2304400</cLocPrestacao>
+          </locPrest>
+          <cServ>
+            <cTribNac>010101</cTribNac>
+            <xDescServ>Example service</xDescServ>
+          </cServ>
+        </serv>
+        <valores>
+          <vServPrest>
+            <vServ>1000.00</vServ>
+          </vServPrest>
+          <trib>
+            <tribMun>
+              <tribISSQN>1</tribISSQN>
+              <tpRetISSQN>1</tpRetISSQN>
+            </tribMun>
+            <totTrib>
+              <indTotTrib>0</indTotTrib>
+            </totTrib>
+          </trib>
+        </valores>
+      </infDPS>
+    </DPS>
+  </infNFSe>
+</NFSe>

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic NFS-e for tests, without signature. CNPJs, CPFs and amounts are fictitious.
+     Exported service, to a customer abroad. -->
+<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.02">
+  <infNFSe Id="NFS23044002223456789000100000000000000327030000100B33">
+    <xLocEmi>Fortaleza</xLocEmi>
+    <xLocPrestacao>Fortaleza</xLocPrestacao>
+    <nNFSe>3</nNFSe>
+    <xTribNac>Example service</xTribNac>
+    <verAplic>EXAMPLE_1.0</verAplic>
+    <ambGer>2</ambGer>
+    <tpEmis>1</tpEmis>
+    <cStat>100</cStat>
+    <dhProc>2027-03-10T11:00:00-03:00</dhProc>
+    <nDFSe>3</nDFSe>
+    <emit>
+      <CNPJ>23456789000100</CNPJ>
+      <xNome>Example Provider LTDA</xNome>
+      <enderNac>
+        <xLgr>Example Street</xLgr>
+        <nro>100</nro>
+        <xBairro>Centro</xBairro>
+        <cMun>2304400</cMun>
+        <UF>CE</UF>
+        <CEP>60000000</CEP>
+      </enderNac>
+    </emit>
+    <valores>
+      <vLiq>4000.00</vLiq>
+    </valores>
+    <DPS versao="1.02">
+      <infDPS Id="DPS230440022345678900010000001000000000000003">
+        <tpAmb>1</tpAmb>
+        <dhEmi>2027-03-10T11:00:00-03:00</dhEmi>
+        <verAplic>EXAMPLE_1.0</verAplic>
+        <serie>1</serie>
+        <nDPS>3</nDPS>
+        <dCompet>2027-03-10</dCompet>
+        <tpEmit>1</tpEmit>
+        <finNFSe>0</finNFSe>
+        <cLocEmi>2304400</cLocEmi>
+        <prest>
+          <CNPJ>23456789000100</CNPJ>
+          <regTrib>
+            <opSimpNac>3</opSimpNac>
+            <regApTribSN>1</regApTribSN>
+            <regApIBSCBSSN>1</regApIBSCBSSN>
+            <regEspTrib>0</regEspTrib>
+          </regTrib>
+        </prest>
+        <toma>
+          <NIF>EXAMPLE123</NIF>
+          <xNome>Example Customer</xNome>
+        </toma>
+        <serv>
+          <locPrest>
+            <cLocPrestacao>2304400</cLocPrestacao>
+          </locPrest>
+          <cServ>
+            <cTribNac>010101</cTribNac>
+            <xDescServ>Example service</xDescServ>
+          </cServ>
+          <comExt>
+            <mdPrestacao>4</mdPrestacao>
+            <vincPrest>0</vincPrest>
+            <tpMoeda>840</tpMoeda>
+            <mecAFComexP>01</mecAFComexP>
+            <mecAFComexT>01</mecAFComexT>
+            <movTempBens>1</movTempBens>
+            <mdic>0</mdic>
+          </comExt>
+        </serv>
+        <valores>
+          <vServPrest>
+            <vServ>4000.00</vServ>
+          </vServPrest>
+          <trib>
+            <tribMun>
+              <tribISSQN>3</tribISSQN>
+              <tpRetISSQN>1</tpRetISSQN>
+            </tribMun>
+            <totTrib>
+              <indTotTrib>0</indTotTrib>
+            </totTrib>
+          </trib>
+        </valores>
+      </infDPS>
+    </DPS>
+  </infNFSe>
+</NFSe>

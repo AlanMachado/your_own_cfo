@@ -42,15 +42,19 @@ pub struct Sale {
     /// The same revenue split by CFOP. Empty when the CFOP is unknown or is not the
     /// company's (an invoice issued by the buyer): the CFOP setting does not apply then.
     pub by_cfop: Vec<(String, Money)>,
+    /// A service sold abroad: service invoices have no CFOP to tell it.
+    pub exported_service: bool,
 }
 
 impl Sale {
-    /// Sold to another country, or returned from it: CFOP starting with 7 (going out) or 3
-    /// (coming in).
+    /// Sold to another country, or returned from it: a service declared as exported, or goods
+    /// with a CFOP starting with 7 (going out) or 3 (coming in).
     fn is_export(&self) -> bool {
-        self.by_cfop
+        let abroad = self
+            .by_cfop
             .iter()
-            .any(|(cfop, _)| cfop.starts_with(['3', '7']))
+            .any(|(cfop, _)| cfop.starts_with(['3', '7']));
+        self.exported_service || abroad
     }
 
     /// Revenue that counts as a sale under the CFOP setting. `None` when nothing does.
@@ -75,7 +79,7 @@ pub struct Purchase {
     /// CBS and IBS the supplier pays inside the DAS; already part of `total`.
     pub simples_cbs: Money,
     pub simples_ibs: Money,
-    /// Supplier's CRT; `None` when unknown (e.g. NFS-e, or an entry issued by the company).
+    /// Supplier's CRT; `None` when unknown (e.g. an entry issued by the company).
     pub supplier_crt: Option<i16>,
     /// Supplier's `tpRegimeIBSCBS`.
     pub supplier_ibs_cbs_regime: Option<i16>,
@@ -87,6 +91,7 @@ pub struct Purchase {
     /// Products, services and charges net of discounts, without IPI and ICMS-ST.
     pub net_amount: Money,
     pub icms: Money,
+    pub iss: Money,
     pub pis: Money,
     pub cofins: Money,
 }
@@ -119,13 +124,17 @@ struct CreditPolicy {
 }
 
 impl Purchase {
+    fn supplier_in_simples(&self) -> bool {
+        matches!(
+            self.supplier_crt,
+            Some(CRT_SIMPLES | CRT_SIMPLES_ABOVE_SUBLIMIT)
+        )
+    }
+
     /// Credit of a purchase (RN-05): what the supplier's own regime allows.
     fn credit(&self, policy: &CreditPolicy) -> (Credit, CreditOrigin) {
         let hybrid = self.supplier_ibs_cbs_regime == Some(REGIME_HYBRID);
-        let simples = matches!(
-            self.supplier_crt,
-            Some(CRT_SIMPLES | CRT_SIMPLES_ABOVE_SUBLIMIT)
-        );
+        let simples = self.supplier_in_simples();
         let standard = self.supplier_crt == Some(CRT_STANDARD_REGIME) || (simples && hybrid);
 
         let found = if standard {
@@ -144,7 +153,7 @@ impl Purchase {
 
         // An invoice that informs zero CBS and IBS is exempt or zero-rated: nothing to estimate.
         let credit = if standard && !self.cbs_ibs_informed {
-            let base = self.net_amount - self.icms - self.pis - self.cofins;
+            let base = self.net_amount - self.icms - self.iss - self.pis - self.cofins;
             Credit::OnTop((base.max(Money::ZERO) * policy.total_rate).rounded())
         } else if simples && !standard {
             Credit::WithinTotal((self.total * policy.simples_supplier_rate).rounded())
@@ -314,6 +323,10 @@ pub struct AggregationSummary {
     pub purchases_without_credit_count: u32,
     /// Standard-regime suppliers whose invoice shows no CBS or IBS. Counted without credit.
     pub standard_suppliers_without_tax_count: u32,
+    /// Simples suppliers whose invoice does not show what they owe of CBS and IBS in the DAS.
+    /// Counted without credit too.
+    #[serde(default)]
+    pub simples_suppliers_without_tax_count: u32,
     /// CRT 3 suppliers with a pending Simples option: their credit may change.
     pub pending_option_suppliers_count: u32,
     /// Part of the credits that comes from test amounts brought to the rates in force.
@@ -481,6 +494,9 @@ pub fn aggregate(
             Credit::WithinTotal(_) => summary.purchases_with_simples_credit_count += 1,
             Credit::None => summary.purchases_without_credit_count += 1,
         }
+        if credit == Credit::None && purchase.supplier_in_simples() {
+            summary.simples_suppliers_without_tax_count += 1;
+        }
         if purchase.supplier_crt == Some(CRT_STANDARD_REGIME) {
             if credit == Credit::None {
                 summary.standard_suppliers_without_tax_count += 1;
@@ -555,6 +571,7 @@ mod tests {
             amount: brl(amount),
             buyer,
             by_cfop: Vec::new(),
+            exported_service: false,
         }
     }
 
@@ -568,6 +585,7 @@ mod tests {
                 .iter()
                 .map(|(cfop, amount)| ((*cfop).to_owned(), brl(*amount)))
                 .collect(),
+            exported_service: false,
         }
     }
 
@@ -827,6 +845,64 @@ mod tests {
             agg.summary.excluded_revenue_by_cfop,
             BTreeMap::from([("7949".to_owned(), brl(dec!(40)))])
         );
+    }
+
+    #[test]
+    fn an_exported_service_is_an_export_without_a_cfop() {
+        let agg = run(&PeriodInvoices {
+            sales: vec![
+                sale(dec!(300), Buyer::Individual),
+                Sale {
+                    exported_service: true,
+                    ..sale(dec!(700), Buyer::Individual)
+                },
+            ],
+            ..PeriodInvoices::default()
+        });
+        assert_eq!(agg.input.sales_to_individuals, brl(dec!(300)));
+        assert_eq!(agg.input.export_sales, brl(dec!(700)));
+    }
+
+    #[test]
+    fn counts_simples_suppliers_that_do_not_show_the_tax_in_the_das() {
+        let agg = run(&PeriodInvoices {
+            purchases: vec![
+                purchase(dec!(10), Some(1)),
+                purchase(dec!(10), Some(2)),
+                // MEI gives no credit anyway.
+                purchase(dec!(10), Some(4)),
+                Purchase {
+                    simples_cbs: brl(dec!(0.09)),
+                    ..purchase(dec!(10), Some(1))
+                },
+            ],
+            ..PeriodInvoices::default()
+        });
+        assert_eq!(agg.summary.simples_suppliers_without_tax_count, 2);
+        assert_eq!(agg.summary.standard_suppliers_without_tax_count, 0);
+    }
+
+    /// The ISS is not part of the CBS and IBS base.
+    #[test]
+    fn estimated_credit_of_a_service_leaves_out_the_iss() {
+        let service = Purchase {
+            net_amount: brl(dec!(1000)),
+            iss: brl(dec!(50)),
+            test_rates: Some(rates(dec!(0.9), dec!(0.1))),
+            ..purchase(dec!(1000), Some(3))
+        };
+        let agg = run_with(
+            &PeriodInvoices {
+                purchases: vec![service],
+                ..PeriodInvoices::default()
+            },
+            &Settings {
+                test_period_credit: TestPeriodCredit::ConvertAndEstimate,
+                ..Settings::default()
+            },
+        );
+        // (1,000 - 50) x 10.5%
+        assert_eq!(agg.input.cbs_ibs_credits, brl(dec!(99.75)));
     }
 
     #[test]

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic NFS-e for tests, without signature. CNPJs, CPFs and amounts are fictitious.
+     Layout 1.01, to an individual. Issued in April for a service provided in March. -->
+<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01">
+  <infNFSe Id="NFS23044002223456789000100000000000000227040000000024">
+    <xLocEmi>Fortaleza</xLocEmi>
+    <xLocPrestacao>Fortaleza</xLocPrestacao>
+    <nNFSe>2</nNFSe>
+    <xTribNac>Example service</xTribNac>
+    <verAplic>EXAMPLE_1.0</verAplic>
+    <ambGer>2</ambGer>
+    <tpEmis>1</tpEmis>
+    <cStat>100</cStat>
+    <dhProc>2027-04-02T10:00:00-03:00</dhProc>
+    <nDFSe>2</nDFSe>
+    <emit>
+      <CNPJ>23456789000100</CNPJ>
+      <xNome>Example Provider LTDA</xNome>
+      <enderNac>
+        <xLgr>Example Street</xLgr>
+        <nro>100</nro>
+        <xBairro>Centro</xBairro>
+        <cMun>2304400</cMun>
+        <UF>CE</UF>
+        <CEP>60000000</CEP>
+      </enderNac>
+    </emit>
+    <valores>
+      <vLiq>2500.00</vLiq>
+    </valores>
+    <DPS versao="1.01">
+      <infDPS Id="DPS230440022345678900010000001000000000000002">
+        <tpAmb>1</tpAmb>
+        <dhEmi>2027-04-02T10:00:00-03:00</dhEmi>
+        <verAplic>EXAMPLE_1.0</verAplic>
+        <serie>1</serie>
+        <nDPS>2</nDPS>
+        <dCompet>2027-03-31</dCompet>
+        <tpEmit>1</tpEmit>
+        <cLocEmi>2304400</cLocEmi>
+        <prest>
+          <CNPJ>23456789000100</CNPJ>
+          <regTrib>
+            <opSimpNac>3</opSimpNac>
+            <regApTribSN>1</regApTribSN>
+            <regEspTrib>0</regEspTrib>
+          </regTrib>
+        </prest>
+        <toma>
+          <CPF>12345678909</CPF>
+          <xNome>Example Customer</xNome>
+        </toma>
+        <serv>
+          <locPrest>
+            <cLocPrestacao>2304400</cLocPrestacao>
+          </locPrest>
+          <cServ>
+            <cTribNac>010101</cTribNac>
+            <xDescServ>Example service</xDescServ>
+          </cServ>
+        </serv>
+        <valores>
+          <vServPrest>
+            <vServ>2500.00</vServ>
+          </vServPrest>
+          <trib>
+            <tribMun>
+              <tribISSQN>1</tribISSQN>
+              <tpRetISSQN>1</tpRetISSQN>
+            </tribMun>
+            <totTrib>
+              <indTotTrib>0</indTotTrib>
+            </totTrib>
+          </trib>
+        </valores>
+      </infDPS>
+    </DPS>
+  </infNFSe>
+</NFSe>

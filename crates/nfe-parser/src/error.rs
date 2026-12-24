@@ -12,6 +12,9 @@ pub enum ParseError {
     #[error("document has no authorization protocol or is not in authorized status")]
     NotAuthorized,
 
+    #[error("document issued in the test environment, without fiscal value")]
+    TestDocument,
+
     #[error("invalid access key: {0}")]
     InvalidAccessKey(String),
 
@@ -20,9 +23,6 @@ pub enum ParseError {
 
     #[error("invalid value in field {field}: {value}")]
     InvalidField { field: &'static str, value: String },
-
-    #[error("parsing not implemented yet: {0}")]
-    NotImplemented(&'static str),
 }
 
 impl ParseError {
@@ -32,10 +32,10 @@ impl ParseError {
             ParseError::InvalidXml(_) => "INVALID_XML",
             ParseError::UnsupportedType(_) => "UNSUPPORTED_TYPE",
             ParseError::NotAuthorized => "NOT_AUTHORIZED",
+            ParseError::TestDocument => "TEST_DOCUMENT",
             ParseError::InvalidAccessKey(_) => "INVALID_ACCESS_KEY",
             ParseError::MissingField(_) => "MISSING_FIELD",
             ParseError::InvalidField { .. } => "INVALID_FIELD",
-            ParseError::NotImplemented(_) => "NOT_IMPLEMENTED",
         }
     }
 }
